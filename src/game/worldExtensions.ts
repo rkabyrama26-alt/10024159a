@@ -10,6 +10,9 @@ import {
   NATION_COMPOUND_HALF_D,
   NATION_COMPOUND_HALF_W,
   NATION_WALL_SPECS,
+  PARADE_GATE_SPECS,
+  PARADE_PERIMETER,
+  PARADE_PLAZA,
   PRESIDENT_STAND_POS,
   getNationGateSide,
   getNationMilitaryBasePos,
@@ -113,6 +116,7 @@ export interface DesertTunnelSiloRig {
   blastLid: THREE.Group;
   erectorCarriage: THREE.Group;
   launcherPivot: THREE.Group;
+  missileMesh: THREE.Group;
   muzzle: THREE.Object3D;
   phase: UndergroundTunnelPhase;
   phaseTimer: number;
@@ -138,6 +142,16 @@ export interface TahoeSuvRig {
   strobeR: THREE.Mesh;
 }
 
+export interface ParadeGateRig {
+  id: 'north' | 'south' | 'west' | 'east';
+  cx: number;
+  cz: number;
+  axis: 'x' | 'z';
+  leftPivot: THREE.Group;
+  rightPivot: THREE.Group;
+  openProgress: number;
+}
+
 export interface WorldExtensionsBundle {
   nations: NationVisualRig[];
   nationWalls: NationWallVisualRig[];
@@ -145,6 +159,8 @@ export interface WorldExtensionsBundle {
   desertReserveSamTurrets: DesertReserveSamRig[];
   isisBlocks: IsisBlockRig[];
   trainingParkedJets: THREE.Group[];
+  paradeFlybyJets: THREE.Group[];
+  paradeGates: ParadeGateRig[];
   desertBaseFlag: THREE.Mesh;
   hqDamageGroup: THREE.Group;
   hqDamageMeshes: THREE.Object3D[];
@@ -537,42 +553,123 @@ export function buildTahoeSuvRig(
     clearcoat: 1.0,
     clearcoatRoughness: 0.08,
   });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.52, metalness: 0.42 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x09131e, roughness: 0.05, metalness: 0.94 });
   const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db, roughness: 0.18, metalness: 0.92 });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.86, metalness: 0.08 });
+  const headlightMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xe2e8f0,
+    emissiveIntensity: 0.95,
+    roughness: 0.1,
+  });
+  const taillightMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0xb91c1c,
+    emissiveIntensity: 0.75,
+    roughness: 0.2,
+  });
 
-  // SUV Body & Long Cabin
-  const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.78, 5.25), obsidianMat);
+  // Sculpted Lower Chassis, Rocker Skirts & Flared Wheel Fenders
+  const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 5.18), obsidianMat);
   lowerBody.position.y = 0.82;
   lowerBody.castShadow = true;
   group.add(lowerBody);
   bodyMeshes.push(lowerBody);
 
-  const upperCabin = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.8, 3.35), obsidianMat);
-  upperCabin.position.set(0, 1.56, 0.45);
+  const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.34, 0.38), trimMat);
+  frontBumper.position.set(0, 0.58, -2.56);
+  group.add(frontBumper);
+  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.34, 0.36), trimMat);
+  rearBumper.position.set(0, 0.58, 2.54);
+  group.add(rearBumper);
+
+  // Side Running Boards + Chrome Waist Trim
+  for (const sx of [-1, 1]) {
+    const stepBoard = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 2.75), trimMat);
+    stepBoard.position.set(sx * 1.12, 0.42, 0.02);
+    group.add(stepBoard);
+
+    const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, 2.95), chromeMat);
+    doorTrim.position.set(sx * 1.07, 0.76, 0.08);
+    group.add(doorTrim);
+
+    // Front & Rear Wheel Arch Fenders
+    for (const wz of [-1.62, 1.62]) {
+      const arch = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 1.02), trimMat);
+      arch.position.set(sx * 1.08, 0.95, wz);
+      group.add(arch);
+    }
+
+    // Side Wing Mirrors
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.16), obsidianMat);
+    mirror.position.set(sx * 1.14, 1.38, -0.95);
+    group.add(mirror);
+  }
+
+  // Tapered Upper Cabin + Sloped Front Hood with Power Dome
+  const upperCabin = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.76, 3.22), obsidianMat);
+  upperCabin.position.set(0, 1.54, 0.52);
   upperCabin.castShadow = true;
   group.add(upperCabin);
   bodyMeshes.push(upperCabin);
 
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.36, 1.48), obsidianMat);
-  hood.position.set(0, 1.24, -1.88);
+  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.09, 3.04), obsidianMat);
+  roofCap.position.set(0, 1.94, 0.56);
+  group.add(roofCap);
+
+  for (const rx of [-0.74, 0.74]) {
+    const roofRail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 2.75), chromeMat);
+    roofRail.position.set(rx, 2.0, 0.58);
+    group.add(roofRail);
+  }
+
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.28, 1.52), obsidianMat);
+  hood.position.set(0, 1.23, -1.86);
+  hood.rotation.x = 0.06;
   group.add(hood);
   bodyMeshes.push(hood);
 
-  // Dark Tinted Windows + Front Grille + Headlights
-  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.56, 2.95), glassMat);
-  sideGlass.position.set(0, 1.56, 0.45);
+  const hoodDome = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.09, 1.24), obsidianMat);
+  hoodDome.position.set(0, 1.37, -1.82);
+  hoodDome.rotation.x = 0.06;
+  group.add(hoodDome);
+
+  // Dark Recessed Side Glass + Raked Windshield + Rear Hatch Window
+  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.5, 2.74), glassMat);
+  sideGlass.position.set(0, 1.56, 0.54);
   group.add(sideGlass);
 
-  const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.88, 0.62), glassMat);
-  windshield.position.set(0, 1.56, -1.24);
-  windshield.rotation.x = -0.32;
+  const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.68), glassMat);
+  windshield.position.set(0, 1.54, -1.2);
+  windshield.rotation.x = -0.44;
   windshield.rotation.y = Math.PI;
   group.add(windshield);
 
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.44, 0.08), chromeMat);
-  grille.position.set(0, 0.88, -2.64);
-  group.add(grille);
+  const rearGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.74, 0.52), glassMat);
+  rearGlass.position.set(0, 1.56, 2.18);
+  rearGlass.rotation.x = 0.24;
+  group.add(rearGlass);
+
+  // Multi-Bar Chrome Grille + LED Headlights + Crimson Taillights
+  const grilleBg = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.42, 0.07), trimMat);
+  grilleBg.position.set(0, 0.9, -2.62);
+  group.add(grilleBg);
+  for (let bar = -1; bar <= 1; bar++) {
+    const chromeBar = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.055, 0.09), chromeMat);
+    chromeBar.position.set(0, 0.9 + bar * 0.12, -2.63);
+    group.add(chromeBar);
+  }
+
+  for (const lx of [-0.84, 0.84]) {
+    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.08), headlightMat);
+    headlight.position.set(lx, 0.95, -2.62);
+    group.add(headlight);
+
+    const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 0.08), taillightMat);
+    taillight.position.set(lx * 1.06, 0.98, 2.61);
+    group.add(taillight);
+  }
 
   // Red & Blue VIP Escort Strobes inside grille/roof
   const strobeL = new THREE.Mesh(
@@ -599,10 +696,11 @@ export function buildTahoeSuvRig(
   fenderFlag.position.set(-0.76, 1.62, -2.18);
   group.add(fenderFlag);
 
-  const tireGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.3, 12).rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.34, 8).rotateZ(Math.PI / 2);
+  const tireGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.3, 14).rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.27, 0.27, 0.34, 10).rotateZ(Math.PI / 2);
+  const hubCapGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.36, 8).rotateZ(Math.PI / 2);
   for (const wz of [-1.62, 1.62]) {
-    for (const wx of [-1.06, 1.06]) {
+    for (const wx of [-1.04, 1.04]) {
       const tire = new THREE.Mesh(tireGeo, tireMat);
       tire.position.set(wx, 0.45, wz);
       group.add(tire);
@@ -610,6 +708,9 @@ export function buildTahoeSuvRig(
       const rim = new THREE.Mesh(rimGeo, chromeMat);
       rim.position.set(wx, 0.45, wz);
       group.add(rim);
+      const hub = new THREE.Mesh(hubCapGeo, trimMat);
+      hub.position.set(wx, 0.45, wz);
+      group.add(hub);
     }
   }
 
@@ -1293,8 +1394,12 @@ export function buildWorldExtensions(
     const presGroup = new THREE.Group();
     presGroup.position.set(PRESIDENT_STAND_POS.x, 0.24, PRESIDENT_STAND_POS.z);
     const suitMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.52 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.82 });
+    const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 });
     const sashMat = new THREE.MeshStandardMaterial({ color: spec.accentHex, roughness: 0.38 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a78b, roughness: 0.8 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a78b, roughness: 0.78 });
 
     const hipRoot = new THREE.Group();
     hipRoot.position.y = 0.88;
@@ -1320,12 +1425,44 @@ export function buildWorldExtensions(
     const pTorso = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.3), suitMat);
     pTorso.position.y = 0.36;
     torsoGroup.add(pTorso);
-    const pSash = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.72, 0.32), sashMat);
-    pSash.position.y = 0.36;
+    const pShirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.32, 0.31), shirtMat);
+    pShirt.position.set(0, 0.56, 0.01);
+    torsoGroup.add(pShirt);
+    const pSash = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.72, 0.32), sashMat);
+    pSash.position.set(0.06, 0.36, 0);
+    pSash.rotation.z = 0.26;
     torsoGroup.add(pSash);
-    const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 8), skinMat);
-    pHead.position.y = 0.9;
+    const pNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.085, 0.14, 8), skinMat);
+    pNeck.position.y = 0.75;
+    torsoGroup.add(pNeck);
+
+    const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), skinMat);
+    pHead.position.y = 0.93;
+    pHead.scale.set(0.92, 1.06, 0.98);
     torsoGroup.add(pHead);
+    const pHair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.185, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      hairMat,
+    );
+    pHair.position.set(0, 0.02, -0.01);
+    pHead.add(pHair);
+    for (const ex of [-0.06, 0.06]) {
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.016, 0.02), hairMat);
+      brow.position.set(ex, 0.045, 0.165);
+      pHead.add(brow);
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.024, 0.02), eyeWhiteMat);
+      eye.position.set(ex, 0.018, 0.165);
+      pHead.add(eye);
+      const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 0.024), pupilMat);
+      pupil.position.set(ex, 0.018, 0.169);
+      pHead.add(pupil);
+    }
+    const pNose = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.055, 0.045), skinMat);
+    pNose.position.set(0, -0.01, 0.18);
+    pHead.add(pNose);
+    const pMouth = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.014, 0.018), hairMat);
+    pMouth.position.set(0, -0.065, 0.166);
+    pHead.add(pMouth);
 
     const buildArm = (ax: number) => {
       const pivot = new THREE.Group();
@@ -1394,12 +1531,30 @@ export function buildWorldExtensions(
       const gBody = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.68, 0.28), guardMat);
       gBody.position.y = 1.2;
       hg.add(gBody);
-      const gHead = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 8), skinMat);
+      const gBelt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.3), accentMat);
+      gBelt.position.y = 0.92;
+      hg.add(gBelt);
+      const gHead = new THREE.Mesh(new THREE.SphereGeometry(0.165, 10, 10), skinMat);
       gHead.position.y = 1.72;
+      gHead.scale.set(0.92, 1.06, 0.98);
       hg.add(gHead);
-      const gCap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 8), accentMat);
+      for (const ex of [-0.055, 0.055]) {
+        const gEye = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.02, 0.02), eyeWhiteMat);
+        gEye.position.set(ex, 0.015, 0.155);
+        gHead.add(gEye);
+        const gPupil = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.016, 0.024), pupilMat);
+        gPupil.position.set(ex, 0.015, 0.158);
+        gHead.add(gPupil);
+      }
+      const gNose = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.048, 0.04), skinMat);
+      gNose.position.set(0, -0.012, 0.165);
+      gHead.add(gNose);
+      const gCap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 10), accentMat);
       gCap.position.y = 1.88;
       hg.add(gCap);
+      const gVisor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.03, 0.12), darkSteelMat);
+      gVisor.position.set(0, 1.81, 0.16);
+      hg.add(gVisor);
       const gArmPivot = new THREE.Group();
       gArmPivot.position.set(0.32, 1.46, 0);
       const gArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.5, 0.13), guardMat);
@@ -1908,29 +2063,127 @@ export function buildWorldExtensions(
     wallHeight,
   } = FORTIFIED_TRAINING_BASE;
 
-  // Vast 600m x 500m (300,000 m²) Desert Mega-Base Compound Yard (sunlit sand + compacted dirt avenues)
+  // Vast 600m x 500m (300,000 m²) Desert Mega-Base Compound Yard (Compacted Gravel + Paved Asphalt Streets + Concrete Curbs & Pads)
   const basePad = new THREE.Mesh(
-    new THREE.BoxGeometry(maxX - minX - 2, 0.16, maxZ - minZ - 2),
-    new THREE.MeshStandardMaterial({ color: 0xcab082, map: sandbagTex, roughness: 0.92, metalness: 0.02 }),
+    new THREE.BoxGeometry(maxX - minX - 2, 0.14, maxZ - minZ - 2),
+    new THREE.MeshStandardMaterial({ color: 0xbfa882, map: sandbagTex, roughness: 0.9, metalness: 0.03 }),
   );
-  basePad.position.set(centerX, 0.05, centerZ);
+  basePad.position.set(centerX, 0.04, centerZ);
   basePad.receiveShadow = true;
   desertBaseGroup.add(basePad);
 
-  // Internal Compound Dirt/Asphalt Parade & Logistics Avenues
-  const baseDirtMat = new THREE.MeshStandardMaterial({ color: 0xb09468, roughness: 0.94, metalness: 0.02 });
-  for (const [rx, rz, rw, rd] of [
-    [centerX, 610, 26, 300], // Main North-Gate Boulevard down center of base
-    [centerX, 530, 440, 18], // Northern Armor Readiness Lane
-    [centerX, 650, 440, 18], // Central Parade & Barracks Avenue
-    [centerX, 780, 440, 16], // Southern Silo & Logistics Road
-  ]) {
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), baseDirtMat);
-    lane.rotation.x = -Math.PI / 2;
-    lane.position.set(rx, 0.14, rz);
-    lane.receiveShadow = true;
-    desertBaseGroup.add(lane);
+  // Structured Paved Asphalt Road Network + Concrete Curbed Sidewalks + Motorpool Tarmac Bays
+  const baseRoadAsphaltMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.84, metalness: 0.06 });
+  const baseCurbMat = new THREE.MeshStandardMaterial({ color: 0xb5afa3, roughness: 0.82, metalness: 0.05 });
+  const baseBayConcreteMat = new THREE.MeshStandardMaterial({ color: 0x868177, roughness: 0.86, metalness: 0.04 });
+  const baseRoadMarkMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  const baseRoadDefs: Array<[number, number, number, number]> = [
+    [centerX, 542, 22, 166], // Main North-Gate Boulevard down to Parade North Gate
+    [centerX, 796, 22, 136], // South Avenue from Parade South Gate down to Apron/Tunnels
+    [-355, 682, 18, 390], // West Base Logistics & Armor Highway
+    [-55, 682, 18, 390], // East Base Hangar & Silo Highway
+    [centerX, 508, 440, 16], // Northern Armor Readiness Avenue
+    [centerX, 594, 440, 16], // HQ & Barracks Avenue
+    [-372, 682, 168, 16], // West Connector to Parade West Gate
+    [-38, 682, 168, 16], // East Connector to Parade East Gate
+    [centerX, 762, 440, 16], // Southern Silo & Motorpool Road
+  ];
+  for (const [rx, rz, rw, rd] of baseRoadDefs) {
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), baseRoadAsphaltMat);
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(rx, 0.13, rz);
+    road.receiveShadow = true;
+    desertBaseGroup.add(road);
+
+    // Raised concrete curbs along outer shoulders of main roads
+    const isNS = rd > rw;
+    if (isNS) {
+      for (const sx of [-rw * 0.5 - 0.8, rw * 0.5 + 0.8]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, rd), baseCurbMat);
+        curb.position.set(rx + sx, 0.18, rz);
+        curb.receiveShadow = true;
+        desertBaseGroup.add(curb);
+      }
+    } else {
+      for (const sz of [-rd * 0.5 - 0.8, rd * 0.5 + 0.8]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.22, 1.5), baseCurbMat);
+        curb.position.set(rx, 0.18, rz + sz);
+        curb.receiveShadow = true;
+        desertBaseGroup.add(curb);
+      }
+    }
   }
+
+  // Batched Yellow Lane Centerlines & Concrete Motorpool Pads + Streetlights across Mega-Base
+  const baseDashCoords: Array<[number, number, boolean]> = [];
+  for (let z = 472; z <= 618; z += 12) baseDashCoords.push([centerX, z, true]);
+  for (let z = 736; z <= 858; z += 12) baseDashCoords.push([centerX, z, true]);
+  for (let z = 508; z <= 862; z += 14) {
+    baseDashCoords.push([-355, z, true], [-55, z, true]);
+  }
+  for (let x = -415; x <= 5; x += 14) {
+    baseDashCoords.push([x, 508, false], [x, 594, false], [x, 762, false]);
+  }
+  const baseDashInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.38, 4.2), baseRoadMarkMat, baseDashCoords.length);
+  const bDummy = new THREE.Object3D();
+  baseDashCoords.forEach(([dx, dz, vert], i) => {
+    bDummy.position.set(dx, 0.15, dz);
+    bDummy.rotation.set(-Math.PI / 2, 0, vert ? 0 : Math.PI / 2);
+    bDummy.scale.set(1, 1, 1);
+    bDummy.updateMatrix();
+    baseDashInst.setMatrixAt(i, bDummy.matrix);
+  });
+  baseDashInst.instanceMatrix.needsUpdate = true;
+  baseDashInst.computeBoundingSphere();
+  desertBaseGroup.add(baseDashInst);
+
+  // Paved Concrete Armor, Tent & Barracks Staging Pads (zero floating dirt!)
+  for (const [px, pz, pw, pd] of [
+    [-425, 626, 46, 138],
+    [20, 626, 46, 138],
+    [-335, 608, 42, 92],
+    [-75, 608, 42, 92],
+    [centerX, 558, 72, 46],
+    [-405, 535, 76, 34],
+    [5, 535, 76, 34],
+  ]) {
+    const padSlab = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.14, pd), baseBayConcreteMat);
+    padSlab.position.set(px, 0.12, pz);
+    padSlab.receiveShadow = true;
+    desertBaseGroup.add(padSlab);
+  }
+
+  // Batched Mega-Base Streetlamp Poles & Ceremonial Cypress Trees lining Base Boulevard & Parade Approach
+  const baseLampPositions: Array<[number, number]> = [];
+  for (let z = 478; z <= 616; z += 22) {
+    baseLampPositions.push([centerX - 12.2, z], [centerX + 12.2, z]);
+  }
+  for (let z = 736; z <= 848; z += 22) {
+    baseLampPositions.push([centerX - 12.2, z], [centerX + 12.2, z]);
+  }
+  const basePoleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.14, 7.2, 6), darkSteelMat, baseLampPositions.length);
+  const baseArmInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.24, 0.42), concreteMat, baseLampPositions.length);
+  baseLampPositions.forEach(([lx, lz], i) => {
+    bDummy.position.set(lx, 3.6, lz);
+    bDummy.rotation.set(0, 0, 0);
+    bDummy.scale.set(1, 1, 1);
+    bDummy.updateMatrix();
+    basePoleInst.setMatrixAt(i, bDummy.matrix);
+    bDummy.position.set(lx + (lx < centerX ? 0.55 : -0.55), 7.1, lz);
+    bDummy.updateMatrix();
+    baseArmInst.setMatrixAt(i, bDummy.matrix);
+  });
+  basePoleInst.instanceMatrix.needsUpdate = true;
+  baseArmInst.instanceMatrix.needsUpdate = true;
+  basePoleInst.computeBoundingSphere();
+  baseArmInst.computeBoundingSphere();
+  desertBaseGroup.add(basePoleInst, baseArmInst);
 
   // Southern Airbase Apron + Parked F-IQ22 Fighters & Heavy Cargo Transports (like reference photo)
   const apron = new THREE.Mesh(new THREE.PlaneGeometry(apronWidth, apronDepth), asphaltMat);
@@ -2129,6 +2382,316 @@ export function buildWorldExtensions(
     desertBaseGroup.add(fBanner);
   }
 
+  // 5a. GRAND MILITARY PARADE PLAZA + ENCLOSED CEREMONIAL WALLS + 4 AUTO-OPENING SWINGING GATES
+  const paradePlazaGroup = new THREE.Group();
+  const aveW = PARADE_PERIMETER.maxX - PARADE_PERIMETER.minX - 2;
+  const aveD = PARADE_PERIMETER.maxZ - PARADE_PERIMETER.minZ - 2;
+  const plazaCenterZ = (PARADE_PERIMETER.minZ + PARADE_PERIMETER.maxZ) * 0.5;
+  const paradeAsphaltMat = new THREE.MeshStandardMaterial({ color: 0x33383f, roughness: 0.84, metalness: 0.08 });
+  const paradeStoneMat = new THREE.MeshStandardMaterial({ color: 0xd5cbb8, roughness: 0.72, metalness: 0.06 });
+  const paradeBorderStoneMat = new THREE.MeshStandardMaterial({ color: 0xc2b69e, roughness: 0.78, metalness: 0.05 });
+  const paradeLineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const paradeGoldMat = new THREE.MeshStandardMaterial({ color: 0xd4a843, roughness: 0.36, metalness: 0.65 });
+  const paradeCarpetMat = new THREE.MeshStandardMaterial({ color: 0x8b1e24, roughness: 0.85, metalness: 0.04 });
+  const vipLeatherMat = new THREE.MeshStandardMaterial({ color: 0x7c1d22, roughness: 0.48, metalness: 0.14 });
+  const planterGreenMat = new THREE.MeshStandardMaterial({ color: 0x2e5a2b, roughness: 0.86, metalness: 0.04 });
+
+  // Ceremonial Parade Plaza Full Paved Surface & Stone Courtyard Promenade
+  const avenueDeck = new THREE.Mesh(new THREE.BoxGeometry(aveW, 0.24, aveD), paradeAsphaltMat);
+  avenueDeck.position.set(PARADE_PLAZA.centerX, 0.12, plazaCenterZ);
+  avenueDeck.receiveShadow = true;
+  paradePlazaGroup.add(avenueDeck);
+
+  // Formal Limestone Promenade Apron around VIP Reviewing Stand & Gates
+  const vipPromenade = new THREE.Mesh(new THREE.BoxGeometry(aveW - 8, 0.06, 24), paradeStoneMat);
+  vipPromenade.position.set(PARADE_PLAZA.centerX, 0.25, PARADE_PLAZA.standZ + 3.5);
+  vipPromenade.receiveShadow = true;
+  paradePlazaGroup.add(vipPromenade);
+
+  // Crisp White & Gold Parade Lane Markings (5 longitudinal marching lane stripes + gold border trim)
+  for (const laneOffZ of [-24, -12, 0, 12, 24]) {
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(aveW - 14, 0.04, laneOffZ === 0 ? 0.58 : 0.32),
+      laneOffZ === 0 ? paradeGoldMat : paradeLineMat,
+    );
+    stripe.position.set(PARADE_PLAZA.centerX, 0.26, PARADE_PLAZA.avenueCenterZ + laneOffZ);
+    paradePlazaGroup.add(stripe);
+  }
+  // Ceremonial Red Carpet Runway directly in front of the Reviewing Stand + Cross Carpet to North Gate
+  const centerCarpet = new THREE.Mesh(new THREE.BoxGeometry(aveW * 0.56, 0.05, 7.6), paradeCarpetMat);
+  centerCarpet.position.set(PARADE_PLAZA.centerX, 0.26, PARADE_PLAZA.standZ + 11.5);
+  paradePlazaGroup.add(centerCarpet);
+  const northGateCarpet = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.05, 18), paradeCarpetMat);
+  northGateCarpet.position.set(PARADE_PLAZA.centerX, 0.28, PARADE_PERIMETER.minZ + 9);
+  paradePlazaGroup.add(northGateCarpet);
+
+  // Ceremonial Perimeter Walls enclosing Parade Plaza (leaving 18m openings at the 4 gates)
+  const pwH = PARADE_PERIMETER.wallHeight;
+  const pwT = PARADE_PERIMETER.wallThick;
+  const addParadePerimeterWall = (cx: number, cz: number, w: number, d: number) => {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, pwH, d), paradeBorderStoneMat);
+    wall.position.set(cx, pwH * 0.5, cz);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    paradePlazaGroup.add(wall);
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.35, d + 0.35), paradeGoldMat);
+    coping.position.set(cx, pwH + 0.17, cz);
+    paradePlazaGroup.add(coping);
+  };
+  const hSpanX = (PARADE_PERIMETER.maxX - PARADE_PERIMETER.minX) * 0.5 - PARADE_PERIMETER.gateHalfGap;
+  for (const zEdge of [PARADE_PERIMETER.minZ, PARADE_PERIMETER.maxZ]) {
+    addParadePerimeterWall(PARADE_PERIMETER.minX + hSpanX * 0.5, zEdge, hSpanX, pwT);
+    addParadePerimeterWall(PARADE_PERIMETER.maxX - hSpanX * 0.5, zEdge, hSpanX, pwT);
+  }
+  const nSpanZ = (682 - PARADE_PERIMETER.gateHalfGap) - PARADE_PERIMETER.minZ;
+  const sSpanZ = PARADE_PERIMETER.maxZ - (682 + PARADE_PERIMETER.gateHalfGap);
+  for (const xEdge of [PARADE_PERIMETER.minX, PARADE_PERIMETER.maxX]) {
+    addParadePerimeterWall(xEdge, PARADE_PERIMETER.minZ + nSpanZ * 0.5, pwT, nSpanZ);
+    addParadePerimeterWall(xEdge, PARADE_PERIMETER.maxZ - sSpanZ * 0.5, pwT, sSpanZ);
+  }
+
+  // 4 Integrated Double-Leaf Auto-Opening Ceremonial Parade Gates (North, South, West, East)
+  const paradeGates: ParadeGateRig[] = PARADE_GATE_SPECS.map((gs) => {
+    const gateFrame = new THREE.Group();
+    gateFrame.position.set(gs.cx, 0, gs.cz);
+    if (gs.axis === 'z') gateFrame.rotation.y = Math.PI / 2;
+
+    // Monumental Stone Gatehouse Pillars + Overhead Ceremonial Arch Beam + Flashing Beacon Caps
+    for (const side of [-gs.halfGap - 0.9, gs.halfGap + 0.9]) {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, pwH + 2.4, 2.4), paradeStoneMat);
+      pier.position.set(side, (pwH + 2.4) * 0.5, 0);
+      pier.castShadow = true;
+      gateFrame.add(pier);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, 2.8), paradeGoldMat);
+      cap.position.set(side, pwH + 2.55, 0);
+      gateFrame.add(cap);
+      const lamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xfbbf24 }),
+      );
+      lamp.position.set(side, pwH + 3.05, 0);
+      gateFrame.add(lamp);
+    }
+    const gateHeader = new THREE.Mesh(new THREE.BoxGeometry(gs.halfGap * 2 + 2.6, 1.0, 1.4), darkSteelMat);
+    gateHeader.position.set(0, pwH + 1.85, 0);
+    gateFrame.add(gateHeader);
+    const gateCrest = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.25, 1.55), paradeGoldMat);
+    gateCrest.position.set(0, pwH + 2.05, 0);
+    gateFrame.add(gateCrest);
+
+    const buildGateLeaf = (hingeSign: 1 | -1) => {
+      const pivot = new THREE.Group();
+      const leafW = gs.halfGap - 0.15;
+      pivot.position.set(-hingeSign * gs.halfGap, 0.18, 0);
+
+      // Lower steel kick-plate + outer frame + vertical ceremonial spear bars + gold crossbar
+      const bottomBar = new THREE.Mesh(new THREE.BoxGeometry(leafW, 1.05, 0.24), darkSteelMat);
+      bottomBar.position.set(hingeSign * leafW * 0.5, 0.55, 0);
+      pivot.add(bottomBar);
+
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.28, 0.24), paradeGoldMat);
+      topBar.position.set(hingeSign * leafW * 0.5, pwH - 0.35, 0);
+      pivot.add(topBar);
+
+      const midBar = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.22, 0.22), paradeGoldMat);
+      midBar.position.set(hingeSign * leafW * 0.5, pwH * 0.52, 0);
+      pivot.add(midBar);
+
+      const postCount = 6;
+      for (let p = 0; p <= postCount; p++) {
+        const px = hingeSign * ((p / postCount) * (leafW - 0.3) + 0.15);
+        const picket = new THREE.Mesh(new THREE.BoxGeometry(0.16, pwH - 0.35, 0.18), darkSteelMat);
+        picket.position.set(px, pwH * 0.5, 0);
+        pivot.add(picket);
+      }
+      gateFrame.add(pivot);
+      return pivot;
+    };
+
+    const leftPivot = buildGateLeaf(1);
+    const rightPivot = buildGateLeaf(-1);
+    paradePlazaGroup.add(gateFrame);
+
+    return {
+      id: gs.id,
+      cx: gs.cx,
+      cz: gs.cz,
+      axis: gs.axis,
+      leftPivot,
+      rightPivot,
+      openProgress: 0,
+    };
+  });
+
+  // Orderly Ceremonial Tree Planters flanking the Parade Promenade & Avenues (zero randomness!)
+  const planterCoords: Array<[number, number]> = [];
+  for (const pxOff of [-64, -48, -32, 32, 48, 64]) {
+    planterCoords.push([PARADE_PLAZA.centerX + pxOff, PARADE_PLAZA.standZ + 3]);
+    planterCoords.push([PARADE_PLAZA.centerX + pxOff, PARADE_PERIMETER.maxZ - 5]);
+  }
+  const planterBoxInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 0.7, 2.4), paradeStoneMat, planterCoords.length);
+  const planterTreeInst = new THREE.InstancedMesh(new THREE.ConeGeometry(1.35, 4.4, 8), planterGreenMat, planterCoords.length);
+  planterCoords.forEach(([px, pz], idx) => {
+    bDummy.position.set(px, 0.55, pz);
+    bDummy.rotation.set(0, 0, 0);
+    bDummy.scale.set(1, 1, 1);
+    bDummy.updateMatrix();
+    planterBoxInst.setMatrixAt(idx, bDummy.matrix);
+    bDummy.position.set(px, 3.1, pz);
+    bDummy.updateMatrix();
+    planterTreeInst.setMatrixAt(idx, bDummy.matrix);
+  });
+  planterBoxInst.instanceMatrix.needsUpdate = true;
+  planterTreeInst.instanceMatrix.needsUpdate = true;
+  planterBoxInst.computeBoundingSphere();
+  planterTreeInst.computeBoundingSphere();
+  paradePlazaGroup.add(planterBoxInst, planterTreeInst);
+
+  // Elevated VIP Reviewing Stand Platform (Walkable at y = 1.55m, facing +Z South across the Parade Avenue)
+  const standDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(PARADE_PLAZA.standWidth, PARADE_PLAZA.standHeight, PARADE_PLAZA.standDepth),
+    paradeStoneMat,
+  );
+  standDeck.position.set(PARADE_PLAZA.centerX, PARADE_PLAZA.standHeight * 0.5, PARADE_PLAZA.standZ);
+  standDeck.castShadow = true;
+  standDeck.receiveShadow = true;
+  paradePlazaGroup.add(standDeck);
+
+  const standCarpet = new THREE.Mesh(
+    new THREE.BoxGeometry(PARADE_PLAZA.standWidth - 2.4, 0.08, PARADE_PLAZA.standDepth - 1.4),
+    paradeCarpetMat,
+  );
+  standCarpet.position.set(PARADE_PLAZA.centerX, PARADE_PLAZA.standHeight + 0.04, PARADE_PLAZA.standZ);
+  paradePlazaGroup.add(standCarpet);
+
+  // Side Access Ramps (Left & Right) so the player can smoothly walk up onto the stand
+  for (const side of [-1, 1]) {
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.4, 4.4), concreteMat);
+    ramp.position.set(PARADE_PLAZA.centerX + side * (PARADE_PLAZA.standWidth * 0.5 + 3.1), 0.72, PARADE_PLAZA.standZ);
+    ramp.rotation.z = side * -0.22;
+    ramp.receiveShadow = true;
+    paradePlazaGroup.add(ramp);
+  }
+
+  // Front Gold/Steel Ceremonial Balustrade + Podium Rail
+  const frontRail = new THREE.Mesh(new THREE.BoxGeometry(PARADE_PLAZA.standWidth - 0.6, 0.58, 0.22), paradeGoldMat);
+  frontRail.position.set(
+    PARADE_PLAZA.centerX,
+    PARADE_PLAZA.standHeight + 0.29,
+    PARADE_PLAZA.standZ + PARADE_PLAZA.standDepth * 0.5 - 0.22,
+  );
+  paradePlazaGroup.add(frontRail);
+
+  // Canopy Columns & Shade Roof over the VIP Reviewing Stand
+  for (const cxOff of [-15, -5, 5, 15]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 4.6, 10), paradeStoneMat);
+    col.position.set(
+      PARADE_PLAZA.centerX + cxOff,
+      PARADE_PLAZA.standHeight + 2.3,
+      PARADE_PLAZA.standZ - PARADE_PLAZA.standDepth * 0.5 + 0.8,
+    );
+    paradePlazaGroup.add(col);
+  }
+  const canopyRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(PARADE_PLAZA.standWidth + 1.4, 0.42, PARADE_PLAZA.standDepth + 2.2),
+    paradeStoneMat,
+  );
+  canopyRoof.position.set(PARADE_PLAZA.centerX, PARADE_PLAZA.standHeight + 4.6, PARADE_PLAZA.standZ + 0.5);
+  canopyRoof.castShadow = true;
+  paradePlazaGroup.add(canopyRoof);
+  const canopyTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(PARADE_PLAZA.standWidth + 1.5, 0.24, 0.32),
+    paradeGoldMat,
+  );
+  canopyTrim.position.set(
+    PARADE_PLAZA.centerX,
+    PARADE_PLAZA.standHeight + 4.42,
+    PARADE_PLAZA.standZ + PARADE_PLAZA.standDepth * 0.5 + 1.55,
+  );
+  paradePlazaGroup.add(canopyTrim);
+
+  // 7 VIP Reviewing Armchairs (Center Throne Seat aligns with PARADE_PLAZA.seatPos)
+  for (let i = -3; i <= 3; i++) {
+    const isCommanderSeat = i === 0;
+    const chairX = PARADE_PLAZA.centerX + i * 3.4;
+    const chairZ = PARADE_PLAZA.standZ + (isCommanderSeat ? 3.2 : 2.6);
+    const chair = new THREE.Group();
+    chair.position.set(chairX, PARADE_PLAZA.standHeight + 0.08, chairZ);
+
+    const seatCushion = new THREE.Mesh(
+      new THREE.BoxGeometry(isCommanderSeat ? 1.28 : 1.04, 0.22, isCommanderSeat ? 1.05 : 0.9),
+      vipLeatherMat,
+    );
+    seatCushion.position.y = 0.45;
+    chair.add(seatCushion);
+
+    const backrest = new THREE.Mesh(
+      new THREE.BoxGeometry(isCommanderSeat ? 1.28 : 1.04, isCommanderSeat ? 1.28 : 1.02, 0.2),
+      vipLeatherMat,
+    );
+    backrest.position.set(0, isCommanderSeat ? 1.05 : 0.94, -0.4);
+    chair.add(backrest);
+
+    for (const ax of [-0.55, 0.55]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.85), paradeGoldMat);
+      arm.position.set(ax * (isCommanderSeat ? 1.06 : 0.9), 0.66, -0.02);
+      chair.add(arm);
+    }
+    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.36, 0.6), darkSteelMat);
+    pedestal.position.y = 0.18;
+    chair.add(pedestal);
+    paradePlazaGroup.add(chair);
+  }
+
+  // Ceremonial Parade Plaza Flagpoles Across the Parade Avenue (PMF, Iraq, CTU)
+  for (const [fxOff, fTex] of [
+    [-22, branchFlagTextures.pmf],
+    [-12, iraqiBannerMat.map!],
+    [12, iraqiBannerMat.map!],
+    [22, branchFlagTextures.ctu],
+  ] as Array<[number, THREE.Texture]>) {
+    const pPole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 12.5, 8), paradeGoldMat);
+    pPole.position.set(PARADE_PLAZA.centerX + fxOff, 6.25, PARADE_PLAZA.avenueMaxZ + 1.5);
+    paradePlazaGroup.add(pPole);
+    const pFlagGeo = new THREE.PlaneGeometry(4.6, 2.6);
+    pFlagGeo.translate(2.3, 0, 0);
+    const pFlag = new THREE.Mesh(
+      pFlagGeo,
+      new THREE.MeshStandardMaterial({ map: fTex, roughness: 0.45, side: THREE.DoubleSide }),
+    );
+    pFlag.position.set(PARADE_PLAZA.centerX + fxOff + 0.08, 11.2, PARADE_PLAZA.avenueMaxZ + 1.5);
+    paradePlazaGroup.add(pFlag);
+  }
+
+  // 3 Lightweight Ceremonial Air-Parade Flyby Jets (visible during joint_air_ground or custom flyby parade)
+  const paradeFlybyJets: THREE.Group[] = [-22, 0, 22].map((offX) => {
+    const jet = new THREE.Group();
+    const fuselage = new THREE.Mesh(
+      new THREE.ConeGeometry(0.85, 11.5, 8).rotateX(Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.65 }),
+    );
+    jet.add(fuselage);
+    const wing = new THREE.Mesh(
+      new THREE.BoxGeometry(9.6, 0.16, 2.8),
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.6 }),
+    );
+    wing.position.set(0, 0, -0.6);
+    jet.add(wing);
+    const tail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 2.1, 2.0),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.6 }),
+    );
+    tail.position.set(0, 1.0, -4.4);
+    jet.add(tail);
+    jet.position.set(PARADE_PLAZA.centerX + offX, 42, PARADE_PLAZA.avenueCenterZ);
+    jet.visible = false;
+    paradePlazaGroup.add(jet);
+    return jet;
+  });
+
+  desertBaseGroup.add(paradePlazaGroup);
+
+
   // 3 Real Underground Desert Ballistic Missile Tunnels (أنفاق صواريخ باليستية حقيقية تحت الأرض)
   const yellowGantryMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.42, metalness: 0.45 });
   const desertTunnels: DesertTunnelSiloRig[] = DESERT_TUNNEL_SPECS.map((ts) => {
@@ -2247,23 +2810,26 @@ export function buildWorldExtensions(
     launcherPivot.position.set(0, 0.9, 0);
     launcherPivot.rotation.x = Math.PI / 2; // Lies horizontal inside tunnel until emerging
 
+    const missileMesh = new THREE.Group();
+    launcherPivot.add(missileMesh);
+
     const rocketBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.88, 1.08, 11.4, 14),
       new THREE.MeshStandardMaterial({ color: 0x5c6053, roughness: 0.44, metalness: 0.48 }),
     );
     rocketBody.position.y = 6.2;
-    launcherPivot.add(rocketBody);
+    missileMesh.add(rocketBody);
 
     const boosterSkirt = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.24, 1.6, 12), darkSteelMat);
     boosterSkirt.position.y = 0.9;
-    launcherPivot.add(boosterSkirt);
+    missileMesh.add(boosterSkirt);
 
     for (let fin = 0; fin < 4; fin++) {
       const ang = (fin * Math.PI) / 2;
       const finMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 1.15), darkSteelMat);
       finMesh.position.set(Math.sin(ang) * 1.12, 1.4, Math.cos(ang) * 1.12);
       finMesh.rotation.y = ang;
-      launcherPivot.add(finMesh);
+      missileMesh.add(finMesh);
     }
 
     const warhead = new THREE.Mesh(
@@ -2271,7 +2837,7 @@ export function buildWorldExtensions(
       new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.34, metalness: 0.55 }),
     );
     warhead.position.y = 13.3;
-    launcherPivot.add(warhead);
+    missileMesh.add(warhead);
 
     const muzzle = new THREE.Object3D();
     muzzle.position.set(0, 14.9, 0);
@@ -2280,9 +2846,8 @@ export function buildWorldExtensions(
     erectorCarriage.add(launcherPivot);
     sg.add(erectorCarriage);
     if (sketchfabRegistry) {
-      void sketchfabRegistry.attachToGroup('ballistic_missile', launcherPivot, {
+      void sketchfabRegistry.attachToGroup('ballistic_missile', missileMesh, {
         forceReplace: true,
-        preserveChildren: [muzzle],
         extraScale: 0.72,
         yOffset: 6.2,
       });
@@ -2296,6 +2861,7 @@ export function buildWorldExtensions(
       blastLid,
       erectorCarriage,
       launcherPivot,
+      missileMesh,
       muzzle,
       phase: 'retracted' as UndergroundTunnelPhase,
       phaseTimer: 0,
@@ -2447,6 +3013,8 @@ export function buildWorldExtensions(
     desertReserveSamTurrets,
     isisBlocks,
     trainingParkedJets,
+    paradeFlybyJets,
+    paradeGates,
     desertBaseFlag,
     hqDamageGroup,
     hqDamageMeshes,

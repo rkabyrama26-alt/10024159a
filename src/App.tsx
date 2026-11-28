@@ -10,6 +10,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { SkyDefenseEngine } from './game/engine';
 import { createInitialNations } from './game/nations';
 import {
+  DEFAULT_PARADE_CUSTOM_CONFIG,
   DEFAULT_TANK_ORDER,
   MAX_BASE_HP,
   PLAYER_TANK_CONFIG,
@@ -22,6 +23,8 @@ import type {
   ConvoyDriveMode,
   HudSnapshot,
   NationId,
+  ParadeCustomConfig,
+  ParadeMode,
   PlayerJetType,
   ReserveDeploySelection,
   SquadOrder,
@@ -53,6 +56,15 @@ const INITIAL_HUD: HudSnapshot = {
   nearHqDesk: false,
   nearConvoyVehicle: false,
   hqSeated: false,
+  paradeSeated: false,
+  nearParadeSeat: false,
+  paradeMode: 'infantry_march',
+  paradeActive: false,
+  paradeCustomConfig: { ...DEFAULT_PARADE_CUSTOM_CONFIG },
+  ballisticLaunchCount: 3,
+  ballisticRemaining: 0,
+  intelDronesActiveCount: 0,
+  intelDroneMonitorOpen: false,
   insideForeignPalace: null,
   nearForeignChair: null,
   foreignSeatedNation: null,
@@ -289,6 +301,23 @@ export default function App() {
             onConvoyHorn={() => engineRef.current?.soundConvoyHorn()}
             onToggleForeignSeat={() => engineRef.current?.toggleForeignPalaceSeat()}
             onTalkForeignPresident={(topic) => engineRef.current?.talkToForeignPresident(topic)}
+            onGoToParadeStand={() => engineRef.current?.goToParadeStand()}
+            onToggleParadeSeat={() => engineRef.current?.toggleParadeSeat()}
+            onSelectParadeMode={(mode: ParadeMode) => engineRef.current?.setParadeMode(mode)}
+            onCycleParadeMode={(dir: 1 | -1) => engineRef.current?.cycleParadeMode(dir)}
+            onToggleParadeActive={() => engineRef.current?.toggleParadeActive()}
+            onSetParadeCustomConfig={(cfg: Partial<ParadeCustomConfig>) =>
+              engineRef.current?.setParadeCustomConfig(cfg)
+            }
+            onSetBallisticLaunchCount={(count: number) =>
+              engineRef.current?.setBallisticLaunchCount(count)
+            }
+            onLaunchIntelDrones={() => engineRef.current?.launchIntelDrones()}
+            onToggleIntelDroneMonitor={() => engineRef.current?.toggleIntelDroneMonitor()}
+            onCycleIntelDroneFeed={(dir: 1 | -1) => engineRef.current?.cycleIntelDroneFeed(dir)}
+            onAttachDroneMonitorCanvas={(canvas: HTMLCanvasElement | null) =>
+              engineRef.current?.attachDroneMonitorCanvas(canvas)
+            }
           />
         )}
 

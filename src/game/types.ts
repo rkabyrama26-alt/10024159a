@@ -206,6 +206,29 @@ export type UndergroundTunnelPhase =
   | 'retracting'
   | 'reloading';
 
+export type ParadeMode =
+  | 'infantry_march'
+  | 'armor_column'
+  | 'honor_guard'
+  | 'joint_air_ground';
+
+export type ParadeBranchFilter =
+  | 'all'
+  | 'iraq_army'
+  | 'pmf'
+  | 'ctu'
+  | 'presidential_guard';
+
+export type ParadePace = 'slow' | 'normal' | 'brisk';
+
+export interface ParadeCustomConfig {
+  branchFilter: ParadeBranchFilter;
+  pace: ParadePace;
+  includeArmor: boolean;
+  includeFlyby: boolean;
+  formationRows: number;
+}
+
 export interface ReserveDeploySelection {
   soldiers: number;
   tanks: number;
@@ -237,6 +260,15 @@ export interface HudSnapshot {
   nearHqDesk: boolean;
   nearConvoyVehicle: boolean;
   hqSeated: boolean;
+  paradeSeated: boolean;
+  nearParadeSeat: boolean;
+  paradeMode: ParadeMode;
+  paradeActive: boolean;
+  paradeCustomConfig: ParadeCustomConfig;
+  ballisticLaunchCount: number;
+  ballisticRemaining: number;
+  intelDronesActiveCount: number;
+  intelDroneMonitorOpen: boolean;
   listeningActive: boolean;
   truceActive: boolean;
   truceRemainingSec: number;

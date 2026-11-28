@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getNationSpec } from '../game/nations';
 import {
+  BALLISTIC_COUNT_PRESETS,
+  MAX_BALLISTIC_SALVO,
+  PARADE_PROGRAMS,
   RESERVE_DEPLOY_LIMITS,
   WEAPON_ORDER,
   getWeaponStats,
 } from '../game/rules';
 import type {
+  AlliedForceBranch,
   ConvoyDriveMode,
   HudSnapshot,
   NationId,
+  ParadeCustomConfig,
+  ParadeMode,
   PlayerJetType,
   ReserveDeploySelection,
   SquadOrder,
@@ -16,6 +22,9 @@ import type {
   TankOrder,
   WeaponType,
 } from '../game/types';
+import { InGamePhone } from './InGamePhone';
+
+type CommandMenuTab = 'parade' | 'ops' | 'forces' | 'weapons' | 'nations' | 'system';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -57,6 +66,17 @@ interface GameHudProps {
   onConvoyHorn: () => void;
   onToggleForeignSeat: () => void;
   onTalkForeignPresident: (topic: 'greet' | 'alliance' | 'trade') => void;
+  onGoToParadeStand: () => void;
+  onToggleParadeSeat: () => void;
+  onSelectParadeMode: (mode: ParadeMode) => void;
+  onCycleParadeMode: (dir: 1 | -1) => void;
+  onToggleParadeActive: () => void;
+  onSetParadeCustomConfig: (cfg: Partial<ParadeCustomConfig>) => void;
+  onSetBallisticLaunchCount: (count: number) => void;
+  onLaunchIntelDrones: () => void;
+  onToggleIntelDroneMonitor: () => void;
+  onCycleIntelDroneFeed: (dir: 1 | -1) => void;
+  onAttachDroneMonitorCanvas: (canvas: HTMLCanvasElement | null) => void;
 }
 
 const MilitaryMissileSvg: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -372,25 +392,44 @@ export const GameHud: React.FC<GameHudProps> = ({
   onConvoyHorn,
   onToggleForeignSeat,
   onTalkForeignPresident,
+  onGoToParadeStand,
+  onToggleParadeSeat,
+  onSelectParadeMode,
+  onCycleParadeMode,
+  onToggleParadeActive,
+  onSetParadeCustomConfig,
+  onSetBallisticLaunchCount,
+  onLaunchIntelDrones,
+  onToggleIntelDroneMonitor,
+  onCycleIntelDroneFeed,
+  onAttachDroneMonitorCanvas,
 }) => {
   const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const droneMonitorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stickRef = useRef<HTMLDivElement | null>(null);
   const stickPointerIdRef = useRef<number | null>(null);
   const [stickOffset, setStickOffset] = useState({ x: 0, y: 0 });
-  const [showArsenalDrawer, setShowArsenalDrawer] = useState(false);
-  const [showOpsDrawer, setShowOpsDrawer] = useState(false);
-  const [showNationsDrawer, setShowNationsDrawer] = useState(false);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<CommandMenuTab>('parade');
   const [showReservePicker, setShowReservePicker] = useState(false);
   const [reserveSoldiers, setReserveSoldiers] = useState(100);
   const [reserveTanks, setReserveTanks] = useState(4);
   const [reserveHumvees, setReserveHumvees] = useState(4);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phonePlaybackActive, setPhonePlaybackActive] = useState(false);
 
   useEffect(() => {
-    setShowArsenalDrawer(false);
-    setShowOpsDrawer(false);
-    setShowNationsDrawer(false);
+    setMenuOpen(false);
     setShowReservePicker(false);
   }, [hud.combatMode]);
+
+  useEffect(() => {
+    onAttachDroneMonitorCanvas(hud.intelDroneMonitorOpen ? droneMonitorCanvasRef.current : null);
+    return () => {
+      onAttachDroneMonitorCanvas(null);
+    };
+  }, [hud.intelDroneMonitorOpen, onAttachDroneMonitorCanvas]);
 
   // Compact Top-Right Tactical Radar Scope
   useEffect(() => {
@@ -504,14 +543,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   };
 
   const hpPct = Math.max(15, Math.min(100, (hud.baseHp / hud.maxBaseHp) * 100));
-  const activeStats = getWeaponStats(hud.activeWeapon, hud.upgrades);
   const locked = hud.lockedTarget;
   const lockPct = locked ? Math.round(locked.lockProgress * 100) : 0;
-
-  const cycleNextWeapon = () => {
-    const idx = WEAPON_ORDER.indexOf(hud.activeWeapon);
-    onSelectWeapon(WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length]);
-  };
 
   const squadButtons: Array<{ id: SquadOrder; label: string }> = [
     { id: 'follow', label: 'اتبعني' },
@@ -556,6 +589,15 @@ export const GameHud: React.FC<GameHudProps> = ({
     { id: 'naval_barrage', label: 'قصف بحري' },
   ];
 
+  const menuTabs: Array<{ id: CommandMenuTab; label: string }> = [
+    { id: 'parade', label: 'الاستعراض' },
+    { id: 'ops', label: 'العمليات' },
+    { id: 'forces', label: 'القوات' },
+    { id: 'weapons', label: 'الأسلحة' },
+    { id: 'nations', label: 'الدول' },
+    { id: 'system', label: 'النظام' },
+  ];
+
   const activePresidentInfo = hud.activePresidentNation
     ? hud.nations.find((n) => n.id === hud.activePresidentNation) ?? null
     : null;
@@ -563,15 +605,20 @@ export const GameHud: React.FC<GameHudProps> = ({
   const activeForeignNation = activeForeignNationId
     ? hud.nations.find((n) => n.id === activeForeignNationId) ?? null
     : null;
+  const currentParadeLabel =
+    PARADE_PROGRAMS.find((p) => p.id === hud.paradeMode)?.label ?? PARADE_PROGRAMS[0].label;
 
-  const creditsBarPct = Math.max(12, Math.min(100, (Math.log10(Math.max(10, hud.credits)) / 6) * 100));
-  const alliedRatioPct = Math.max(6, Math.min(100, (hud.alliedSoldiersAlive / 50) * 100));
-  const enemyRatioPct = Math.max(6, Math.min(100, (hud.enemySoldiersAlive / 60) * 100));
   const tankArmorPct = Math.max(0, Math.min(100, (hud.tankHp / Math.max(1, hud.maxTankHp)) * 100));
-  const activeMagPct = Math.max(
-    0,
-    Math.min(100, (hud.weaponMag[hud.activeWeapon] / Math.max(1, activeStats.magSize)) * 100),
-  );
+
+  const timeLabel = hud.timeOfDay === 'day' ? 'نهار' : hud.timeOfDay === 'sunset' ? 'غروب' : 'ليل';
+  const weatherLabel =
+    hud.weather === 'clear'
+      ? 'صحو'
+      : hud.weather === 'fog'
+      ? 'ضباب'
+      : hud.weather === 'rain'
+      ? 'مطر'
+      : 'عاصفة';
 
   return (
     <div
@@ -594,9 +641,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
-      {/* TOP ROW — Compact Numeric/Icon Gauges (Zero Status Prose) + Radar & Icon Controls */}
+      {/* TOP ROW — Minimal Numeric Counters + Top-Right Radar Only */}
       <div className="relative z-10 flex items-start justify-between gap-2 w-full">
-        {/* TOP-LEFT: Base HP, Kills, Credits, Soldiers & Armor Counters (No prose/banners) */}
+        {/* TOP-LEFT: Base HP, Kills, Credits, Soldiers & Armor Counters */}
         <div className="flex items-start gap-1.5 sm:gap-2 flex-wrap">
           <div
             className="hud-top-destroyed flex flex-col gap-0.5 bg-[rgba(15,23,36,0.62)] border border-white/20 px-2 py-1 text-white min-w-[78px] sm:min-w-[100px]"
@@ -714,13 +761,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="flex items-center gap-1.5 bg-[rgba(15,23,36,0.78)] border border-amber-400/65 px-2 py-1 text-amber-200"
             >
               <ConvoySuvSvg className="w-4 h-4" />
-              {hud.convoyDriveMode === 'chauffeur' && (
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 text-emerald-300" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                  <circle cx="12" cy="12" r="8" />
-                  <circle cx="12" cy="12" r="2" />
-                  <path d="M12 14v6M5 9l5.5 2M19 9l-5.5 2" />
-                </svg>
-              )}
               <div className="w-10 h-1.5 bg-black/45 overflow-hidden">
                 <div
                   className="h-full bg-amber-300"
@@ -768,179 +808,21 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* TOP-RIGHT: Radar + Compact Circular Controls */}
-        <div data-hud-interactive="true" className="pointer-events-auto flex items-start gap-1.5 sm:gap-2">
+        {/* TOP-RIGHT: Clean Radar Scope Only */}
+        <div data-hud-interactive="true" className="pointer-events-auto flex items-start">
           <div className="hud-radar-box rounded-full bg-black/25 p-0.5 border border-white/20">
             <canvas
               ref={radarCanvasRef}
               width={96}
               height={96}
-              className="hud-radar-canvas w-11 h-11 sm:w-16 sm:h-16 block rounded-full"
+              className="hud-radar-canvas w-12 h-12 sm:w-16 sm:h-16 block rounded-full"
               aria-label="الرادار التكتيكي"
             />
           </div>
-
-          {/* Column 1: Time of Day [T] + Weather [Y] */}
-          <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="تبديل الوقت نهار غروب ليل [T]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onCycleTimeOfDay();
-              }}
-              className={`hud-mini-circle w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
-                hud.timeOfDay === 'night'
-                  ? 'bg-indigo-500/75 border-indigo-200 text-white'
-                  : hud.timeOfDay === 'sunset'
-                  ? 'bg-orange-500/75 border-amber-200 text-white'
-                  : 'bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border-white/60 text-amber-300'
-              }`}
-            >
-              {hud.timeOfDay === 'night' ? (
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="currentColor" aria-hidden="true">
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-                </svg>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="تبديل الطقس صحو ضباب مطر عاصفة [Y]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onCycleWeather();
-              }}
-              className={`hud-mini-circle w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
-                hud.weather !== 'clear'
-                  ? 'bg-sky-500/75 border-sky-200 text-white'
-                  : 'bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border-white/60 text-white'
-              }`}
-            >
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M17.5 19H7a4 4 0 0 1-.8-7.92A5.5 5.5 0 0 1 16.8 9.2 3.5 3.5 0 0 1 17.5 19z" />
-                {(hud.weather === 'rain' || hud.weather === 'storm') && (
-                  <path d="M9 21l-1 2M13 21l-1 2M17 21l-1 2" />
-                )}
-              </svg>
-            </button>
-          </div>
-
-          {/* Column 2: Zoom [Z] + Thermal FLIR [X] */}
-          <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="تقريب المنظار [Z]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleZoom();
-              }}
-              className={`hud-mini-circle w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
-                hud.isZoomed
-                  ? 'bg-amber-400/85 border-amber-200 text-slate-950'
-                  : 'bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border-white/60 text-white'
-              }`}
-            >
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <circle cx="11" cy="11" r="6" />
-                <line x1="16" y1="16" x2="21" y2="21" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              data-thermal-trigger="true"
-              aria-label="الرؤية الحرارية [X]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleThermal();
-              }}
-              className={`hud-mini-circle w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
-                hud.thermalActive
-                  ? 'bg-emerald-400/90 border-emerald-100 text-slate-950'
-                  : 'bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border-white/60 text-emerald-300'
-              }`}
-            >
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
-                <circle cx="12" cy="12" r="2.5" />
-              </svg>
-            </button>
-          </div>
-
-          {/* Column 3: Mute [M] + Armory [U] */}
-          <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={hud.muted ? 'تشغيل الصوت [M]' : 'كتم الصوت [M]'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleMute();
-              }}
-              className="hud-mini-circle w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border border-white/60 flex items-center justify-center text-white cursor-pointer"
-            >
-              {hud.muted ? (
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                  <line x1="22" y1="9" x2="16" y2="15" />
-                  <line x1="16" y1="9" x2="22" y2="15" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                </svg>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="مركز التطوير [U]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onOpenUpgrades();
-              }}
-              className="hud-mini-circle relative w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border border-white/60 flex items-center justify-center text-white cursor-pointer"
-            >
-              <svg viewBox="0 0 28 28" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                <polygon points="14,5 24,21 4,21" fill="rgba(255,255,255,0.2)" />
-                <path d="M14 5 L14 21" />
-              </svg>
-              <span className="absolute top-0 left-0.5 w-1.5 h-1.5 rounded-full bg-amber-300" />
-            </button>
-          </div>
-
-          {/* Column 4: Pause [P] */}
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="إيقاف مؤقت [P]"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onPause();
-            }}
-            className="hud-top-circle w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[rgba(12,18,28,0.48)] hover:bg-white/25 border-2 border-white/70 flex items-center justify-center text-white cursor-pointer"
-          >
-            <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" aria-hidden="true">
-              <rect x="6.5" y="5" width="3.5" height="14" rx="1" />
-              <rect x="14" y="5" width="3.5" height="14" rx="1" />
-            </svg>
-          </button>
         </div>
       </div>
 
-      {/* LOCKED TARGET BRACKET (Zero-text corner bracket + lock/range progress bars) */}
+      {/* LOCKED TARGET BRACKET */}
       {locked && locked.onScreen && (
         <div
           className="hud-skylock-box pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
@@ -969,7 +851,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* CENTER CROSSHAIR (Shifts cleanly to Nuke Target Reticle when nukeTargetingActive) */}
+      {/* CENTER CROSSHAIR */}
       <div
         className="hud-center-sight pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
         aria-hidden="true"
@@ -1008,6 +890,998 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </svg>
       </div>
+
+      {/* UNIFIED SINGLE-BUTTON COMMAND MENU DRAWER */}
+      {menuOpen && (
+        <div
+          dir="rtl"
+          data-hud-interactive="true"
+          data-command-menu="true"
+          className="pointer-events-auto absolute inset-0 z-30 flex items-end justify-end p-2 sm:p-4 bg-black/45"
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            className="w-full max-w-[440px] max-h-[82vh] bg-[#0b131f] border-2 border-amber-400/70 shadow-2xl text-white flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header + 6 Organized Tabs */}
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 border-b border-white/15 bg-[#0f1928]">
+              <div className="flex items-center gap-1.5">
+                <IraqOfficialFlagSvg className="w-5 h-3.5" />
+                <span className="text-xs sm:text-sm font-black text-amber-300">مركز القيادة</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-phone-open-trigger="true"
+                  aria-label="فتح الهاتف"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setPhoneOpen(true);
+                  }}
+                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 border border-emerald-300/80 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  {phonePlaybackActive && (
+                    <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+                  )}
+                  <span>الهاتف</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-command-menu-close="true"
+                  aria-label="إغلاق القائمة"
+                  onClick={() => setMenuOpen(false)}
+                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/25 text-xs font-black cursor-pointer"
+                >
+                  إغلاق ×
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-6 gap-1 p-1.5 border-b border-white/15 bg-[#0e1726]">
+              {menuTabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-menu-tab={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`py-1.5 px-1 text-[10px] sm:text-xs font-black border cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-amber-400 border-amber-200 text-slate-950'
+                        : 'bg-slate-900/90 border-white/15 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tab Content Area */}
+            <div className="p-2.5 overflow-y-auto space-y-2.5 flex-1">
+              {/* TAB 1: PARADE PLAZA & CUSTOM PARADE BUILDER */}
+              {activeTab === 'parade' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-parade-goto="true"
+                      onClick={() => {
+                        onGoToParadeStand();
+                        setMenuOpen(false);
+                      }}
+                      className="py-2 px-1.5 bg-amber-500 hover:bg-amber-400 border border-amber-200 text-slate-950 font-black text-[11px] cursor-pointer"
+                    >
+                      منصة الاستعراض
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-parade-seat="true"
+                      onClick={() => {
+                        onToggleParadeSeat();
+                        setMenuOpen(false);
+                      }}
+                      className={`py-2 px-1.5 border font-black text-[11px] cursor-pointer ${
+                        hud.paradeSeated
+                          ? 'bg-rose-600 hover:bg-rose-500 border-rose-300 text-white'
+                          : 'bg-sky-600 hover:bg-sky-500 border-sky-200 text-white'
+                      }`}
+                    >
+                      {hud.paradeSeated ? 'قيام' : 'جلوس للمشاهدة'}
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-parade-toggle-active="true"
+                      onClick={onToggleParadeActive}
+                      className={`py-2 px-1.5 border font-black text-[11px] cursor-pointer ${
+                        hud.paradeActive
+                          ? 'bg-rose-600 hover:bg-rose-500 border-rose-200 text-white'
+                          : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-200 text-slate-950'
+                      }`}
+                    >
+                      {hud.paradeActive ? 'إيقاف الاستعراض' : 'بدء الاستعراض'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PARADE_PROGRAMS.map((program) => {
+                      const active = hud.paradeMode === program.id;
+                      return (
+                        <button
+                          key={program.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-parade-mode={program.id}
+                          onClick={() => onSelectParadeMode(program.id)}
+                          className={`py-2 px-2 border text-xs font-black text-center cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-amber-400 border-amber-100 text-slate-950'
+                              : 'bg-slate-900/90 hover:bg-slate-800 border-white/20 text-white'
+                          }`}
+                        >
+                          {program.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Custom Parade Configurator (تخصيص استعراض جديد) */}
+                  <div className="bg-[#0e1726] border border-amber-400/30 p-2 space-y-1.5">
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          { id: 'all', label: 'الكل' },
+                          { id: 'iraq_army', label: 'الجيش' },
+                          { id: 'pmf', label: 'الحشد' },
+                          { id: 'ctu', label: 'مكافحة' },
+                        ] as Array<{ id: 'all' | AlliedForceBranch; label: string }>
+                      ).map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-parade-branch={b.id}
+                          onClick={() => onSetParadeCustomConfig({ branchFilter: b.id })}
+                          className={`py-1 border text-[10px] font-black cursor-pointer ${
+                            hud.paradeCustomConfig.branchFilter === b.id
+                              ? 'bg-amber-400 border-amber-100 text-slate-950'
+                              : 'bg-slate-900 border-white/15 text-slate-200'
+                          }`}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'slow', label: 'مسير بطيء' },
+                          { id: 'normal', label: 'مسير نظامي' },
+                          { id: 'brisk', label: 'مسير سريع' },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-parade-pace={p.id}
+                          onClick={() => onSetParadeCustomConfig({ pace: p.id })}
+                          className={`py-1 border text-[10px] font-black cursor-pointer ${
+                            hud.paradeCustomConfig.pace === p.id
+                              ? 'bg-emerald-400 border-emerald-100 text-slate-950'
+                              : 'bg-slate-900 border-white/15 text-slate-200'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1 items-center">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-parade-armor-toggle="true"
+                        onClick={() =>
+                          onSetParadeCustomConfig({ includeArmor: !hud.paradeCustomConfig.includeArmor })
+                        }
+                        className={`py-1 border text-[10px] font-black cursor-pointer ${
+                          hud.paradeCustomConfig.includeArmor
+                            ? 'bg-amber-500 border-amber-200 text-slate-950'
+                            : 'bg-slate-900 border-white/15 text-slate-300'
+                        }`}
+                      >
+                        المدرعات
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-parade-flyby-toggle="true"
+                        onClick={() =>
+                          onSetParadeCustomConfig({ includeFlyby: !hud.paradeCustomConfig.includeFlyby })
+                        }
+                        className={`py-1 border text-[10px] font-black cursor-pointer ${
+                          hud.paradeCustomConfig.includeFlyby
+                            ? 'bg-sky-400 border-sky-100 text-slate-950'
+                            : 'bg-slate-900 border-white/15 text-slate-300'
+                        }`}
+                      >
+                        عرض جوي
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() =>
+                          onSetParadeCustomConfig({
+                            formationRows: Math.max(3, hud.paradeCustomConfig.formationRows - 1),
+                          })
+                        }
+                        className="py-1 bg-slate-900 border border-white/15 text-white text-[10px] font-black cursor-pointer"
+                      >
+                        صفوف - ({hud.paradeCustomConfig.formationRows})
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() =>
+                          onSetParadeCustomConfig({
+                            formationRows: Math.min(6, hud.paradeCustomConfig.formationRows + 1),
+                          })
+                        }
+                        className="py-1 bg-slate-900 border border-white/15 text-white text-[10px] font-black cursor-pointer"
+                      >
+                        صفوف +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: OPERATIONS & BALLISTIC TUNNELS & INTEL DRONES */}
+              {activeTab === 'ops' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-reserves-trigger="true"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setShowReservePicker(true);
+                      }}
+                      className="py-2 px-1.5 bg-emerald-600 hover:bg-emerald-500 border border-emerald-300 text-white font-black text-[11px] cursor-pointer"
+                    >
+                      تعبئة الاحتياط
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-nuke-trigger="true"
+                      disabled={!hud.nukeReady && !hud.nukeTargetingActive}
+                      onClick={() => {
+                        onLaunchNuke();
+                        setMenuOpen(false);
+                      }}
+                      className={`py-2 px-1.5 border font-black text-[11px] cursor-pointer ${
+                        hud.nukeTargetingActive
+                          ? 'bg-amber-400 border-red-400 text-slate-950'
+                          : hud.nukeReady
+                          ? 'bg-red-700 hover:bg-red-600 border-amber-300 text-white'
+                          : 'bg-slate-900 border-white/15 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {hud.nukeTargetingActive ? 'تأكيد النووي' : 'نووي'}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-sleeper-trigger="true"
+                      disabled={!hud.sleeperReady}
+                      onClick={() => {
+                        onActivateSleeperCell();
+                        setMenuOpen(false);
+                      }}
+                      className={`py-2 px-1.5 border font-black text-[11px] cursor-pointer ${
+                        hud.sleeperReady
+                          ? 'bg-rose-800 hover:bg-rose-700 border-rose-300 text-white'
+                          : 'bg-slate-900 border-white/15 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      الخلية النائمة
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenUpgrades();
+                      }}
+                      className="py-2 px-1.5 bg-sky-700 hover:bg-sky-600 border border-sky-300 text-white font-black text-[11px] cursor-pointer"
+                    >
+                      التطوير [U]
+                    </button>
+                  </div>
+
+                  {/* Selectable Ballistic Salvo Count + Intelligence Recon Drones & Live Monitor */}
+                  <div className="bg-[#0e1726] border border-amber-400/35 p-1.5 flex items-center justify-between gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-black text-amber-300 px-1">عدد الباليستي</span>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-ballistic-count-dec="true"
+                        onClick={() => onSetBallisticLaunchCount(Math.max(1, hud.ballisticLaunchCount - 1))}
+                        className="w-6 h-6 bg-slate-800 hover:bg-slate-700 border border-white/25 text-xs font-black cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <span
+                        data-ballistic-count-val="true"
+                        className="w-6 text-center font-mono-tactical text-xs font-black text-amber-300"
+                      >
+                        {hud.ballisticLaunchCount}
+                      </span>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-ballistic-count-inc="true"
+                        onClick={() =>
+                          onSetBallisticLaunchCount(
+                            Math.min(MAX_BALLISTIC_SALVO, hud.ballisticLaunchCount + 1),
+                          )
+                        }
+                        className="w-6 h-6 bg-slate-800 hover:bg-slate-700 border border-white/25 text-xs font-black cursor-pointer"
+                      >
+                        +
+                      </button>
+                      {BALLISTIC_COUNT_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          tabIndex={-1}
+                          data-ballistic-preset={preset}
+                          onClick={() => onSetBallisticLaunchCount(preset)}
+                          className={`px-1.5 h-6 text-[10px] font-mono-tactical font-black border cursor-pointer ${
+                            hud.ballisticLaunchCount === preset
+                              ? 'bg-amber-400 border-amber-100 text-slate-950'
+                              : 'bg-slate-900 border-white/20 text-slate-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-intel-drones-trigger="true"
+                        onClick={() => {
+                          onLaunchIntelDrones();
+                          setMenuOpen(false);
+                        }}
+                        className="px-2 h-6 bg-cyan-600 hover:bg-cyan-500 border border-cyan-200 text-slate-950 text-[10px] font-black cursor-pointer"
+                      >
+                        مسيّرات الاستخبارات
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-drone-monitor-toggle="true"
+                        onClick={() => {
+                          onToggleIntelDroneMonitor();
+                          setMenuOpen(false);
+                        }}
+                        className={`px-2 h-6 border text-[10px] font-black cursor-pointer ${
+                          hud.intelDroneMonitorOpen
+                            ? 'bg-emerald-400 border-emerald-100 text-slate-950'
+                            : 'bg-slate-800 border-cyan-300/60 text-cyan-200'
+                        }`}
+                      >
+                        شاشة المراقبة
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {opsItems.map((op) => {
+                      const pct = hud.supportCooldownPct[op.id];
+                      const ready = pct <= 0;
+                      return (
+                        <button
+                          key={op.id}
+                          type="button"
+                          tabIndex={-1}
+                          data-op-id={op.id}
+                          aria-label={op.label}
+                          disabled={!ready}
+                          onClick={() => {
+                            onTriggerSupportOp(op.id);
+                            setMenuOpen(false);
+                          }}
+                          className={`relative px-2 py-2 border flex items-center justify-start gap-1.5 text-[11px] font-black overflow-hidden ${
+                            ready
+                              ? 'bg-slate-800/95 hover:bg-emerald-500 hover:text-slate-950 text-white border-slate-500 cursor-pointer'
+                              : 'bg-slate-900/75 text-slate-500 border-slate-800 cursor-not-allowed'
+                          }`}
+                        >
+                          <OpIconSvg op={op.id} className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {op.id === 'desert_tunnels'
+                              ? `${op.label} (${hud.ballisticLaunchCount})`
+                              : op.label}
+                          </span>
+                          <span
+                            className={`absolute bottom-0 left-0 h-0.5 ${ready ? 'bg-emerald-400' : 'bg-amber-400/60'}`}
+                            style={{ width: `${Math.max(4, 100 - pct * 100)}%` }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: FORCES, VEHICLES & CONTEXTUAL COMMANDS */}
+              {activeTab === 'forces' && (
+                <div className="space-y-2">
+                  {/* Infantry Squad Orders */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {squadButtons.map((btn) => {
+                      const active = hud.squadOrder === btn.id;
+                      return (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => onSelectSquadOrder(btn.id)}
+                          className={`py-2 px-2 border text-xs font-black cursor-pointer ${
+                            active
+                              ? 'bg-emerald-400 border-emerald-200 text-slate-950'
+                              : 'bg-slate-900 border-white/25 text-white hover:bg-slate-800'
+                          }`}
+                        >
+                          {btn.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Tank Orders */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {tankCommandButtons.map((btn) => {
+                      const active = hud.tankOrder === btn.id;
+                      return (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          tabIndex={-1}
+                          {...btn.dataAttr}
+                          onClick={() => onTankOrder(btn.id, btn.id !== 'hold')}
+                          className={`py-2 px-2 border text-xs font-black cursor-pointer ${
+                            active
+                              ? btn.activeCls
+                              : 'bg-slate-900 border-amber-300/35 text-amber-100 hover:bg-slate-800'
+                          }`}
+                        >
+                          {btn.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Armor, Jet & Convoy Actions */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-tank-trigger="true"
+                      onClick={() => {
+                        onToggleTank();
+                        setMenuOpen(false);
+                      }}
+                      className={`py-2 px-2 border text-xs font-black flex items-center justify-center gap-1 cursor-pointer ${
+                        hud.combatMode === 'tank'
+                          ? 'bg-emerald-400 border-emerald-200 text-slate-950'
+                          : 'bg-slate-800 hover:bg-slate-700 border-emerald-300/60 text-white'
+                      }`}
+                    >
+                      <TankSilhouetteSvg className="w-3.5 h-3.5" />
+                      <span>{hud.combatMode === 'tank' ? 'ترجّل' : 'قيادة الدبابة'}</span>
+                    </button>
+
+                    {hud.combatMode === 'ground' || hud.combatMode === 'tank' || hud.combatMode === 'convoy' ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-flight-trigger="true"
+                        onClick={() => {
+                          onLaunchJet('stealth_jet');
+                          setMenuOpen(false);
+                        }}
+                        className="py-2 px-2 bg-sky-800/90 hover:bg-sky-700 border border-sky-300/70 text-white text-xs font-black flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <FighterJetSvg className="w-3.5 h-3.5" />
+                        <span>إقلاع المقاتلة</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-flight-trigger="true"
+                        onClick={() => {
+                          onReturnGround();
+                          setMenuOpen(false);
+                        }}
+                        className="py-2 px-2 bg-amber-500 hover:bg-amber-400 border border-amber-200 text-slate-950 text-xs font-black flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <span>هبوط</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-convoy-trigger="true"
+                      onClick={() => {
+                        onToggleConvoy();
+                        setMenuOpen(false);
+                      }}
+                      className={`py-2 px-2 border text-xs font-black flex items-center justify-center gap-1 cursor-pointer ${
+                        hud.combatMode === 'convoy'
+                          ? 'bg-amber-400 border-amber-100 text-slate-950'
+                          : 'bg-slate-800 hover:bg-slate-700 border-amber-300/60 text-amber-200'
+                      }`}
+                    >
+                      <ConvoySuvSvg className="w-3.5 h-3.5" />
+                      <span>{hud.combatMode === 'convoy' ? 'ترجّل الموكب' : 'ركوب الموكب'}</span>
+                    </button>
+                  </div>
+
+                  {hud.combatMode === 'tank' && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-smoke-trigger="true"
+                      onClick={() => {
+                        onDeploySmoke();
+                        setMenuOpen(false);
+                      }}
+                      className="w-full py-1.5 bg-slate-700 hover:bg-slate-600 border border-slate-300/60 text-white text-xs font-black cursor-pointer"
+                    >
+                      دخان تمويه الدبابة [Q]
+                    </button>
+                  )}
+
+                  {hud.combatMode === 'convoy' && (
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-convoy-drive-mode="true"
+                        onClick={() =>
+                          onSetConvoyDriveMode(hud.convoyDriveMode === 'chauffeur' ? 'manual' : 'chauffeur')
+                        }
+                        className={`py-1.5 border text-[11px] font-black cursor-pointer ${
+                          hud.convoyDriveMode === 'chauffeur'
+                            ? 'bg-emerald-400 border-emerald-100 text-slate-950'
+                            : 'bg-slate-800 border-white/35 text-white'
+                        }`}
+                      >
+                        {hud.convoyDriveMode === 'chauffeur' ? 'سائق آلي' : 'يدوي'}
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-poetry-trigger="true"
+                        onClick={() => onSetPoetryTrack((hud.poetryTrackIndex + 1) % 5)}
+                        className="py-1.5 bg-slate-800 border border-amber-300/60 text-amber-200 text-[11px] font-black cursor-pointer"
+                      >
+                        قصيدة {hud.poetryTrackIndex > 0 ? hud.poetryTrackIndex : ''}
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-convoy-horn="true"
+                        onClick={onConvoyHorn}
+                        className="py-1.5 bg-slate-800 border border-white/35 text-white text-[11px] font-black cursor-pointer"
+                      >
+                        بوق
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-convoy-home="true"
+                        onClick={() => {
+                          onStartDiplomaticConvoy('home');
+                          setMenuOpen(false);
+                        }}
+                        className="py-1.5 bg-sky-700 border border-sky-300/60 text-white text-[11px] font-black cursor-pointer"
+                      >
+                        المقر
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Contextual HQ & Intel */}
+                  {hud.combatMode === 'ground' &&
+                    (hud.insideEmbassy || hud.nearIntelConsole || hud.nearHqDesk || hud.hqSeated) && (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-white/15">
+                        {(hud.nearHqDesk || hud.hqSeated) && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-hq-seat="true"
+                            onClick={onToggleHqSeat}
+                            className="py-1.5 bg-amber-500 text-slate-950 border border-amber-200 text-[11px] font-black cursor-pointer"
+                          >
+                            {hud.hqSeated ? 'قيام' : 'كرسي القيادة'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-listen-trigger="true"
+                          onClick={onToggleListening}
+                          className={`py-1.5 border text-[11px] font-black cursor-pointer ${
+                            hud.listeningActive
+                              ? 'bg-emerald-400 border-emerald-100 text-slate-950'
+                              : 'bg-slate-800 border-emerald-300/50 text-emerald-100'
+                          }`}
+                        >
+                          تنصّت
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-truce-trigger="true"
+                          onClick={() => onNegotiate('truce')}
+                          className="py-1.5 bg-sky-800 border border-sky-300/50 text-sky-100 text-[11px] font-black cursor-pointer"
+                        >
+                          هدنة
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-escalate-trigger="true"
+                          onClick={() => onNegotiate('escalate')}
+                          className="py-1.5 bg-rose-900 border border-rose-300/50 text-rose-100 text-[11px] font-black cursor-pointer"
+                        >
+                          تصعيد
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-scan-secret="true"
+                          onClick={onScanSecretSites}
+                          className="py-1.5 bg-indigo-900 border border-indigo-300/50 text-indigo-100 text-[11px] font-black cursor-pointer"
+                        >
+                          رصد {hud.secretSitesRevealed}/{hud.secretSitesTotal}
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-intel-drones-trigger="true"
+                          onClick={() => {
+                            onLaunchIntelDrones();
+                            setMenuOpen(false);
+                          }}
+                          className="py-1.5 bg-cyan-700 border border-cyan-300/60 text-white text-[11px] font-black cursor-pointer"
+                        >
+                          مسيّرات
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-drone-monitor-toggle="true"
+                          onClick={() => {
+                            onToggleIntelDroneMonitor();
+                            setMenuOpen(false);
+                          }}
+                          className={`py-1.5 border text-[11px] font-black cursor-pointer ${
+                            hud.intelDroneMonitorOpen
+                              ? 'bg-emerald-400 border-emerald-100 text-slate-950'
+                              : 'bg-slate-800 border-cyan-300/50 text-cyan-100'
+                          }`}
+                        >
+                          شاشة المراقبة
+                        </button>
+                      </div>
+                    )}
+
+                  {/* Contextual Foreign Palace Diplomacy */}
+                  {hud.combatMode === 'ground' && (hud.nearForeignChair !== null || hud.foreignSeatedNation !== null) && (
+                    <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-white/15">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-foreign-seat="true"
+                        onClick={onToggleForeignSeat}
+                        className="py-1.5 bg-amber-500 text-slate-950 border border-amber-200 text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <span>{hud.foreignSeatedNation ? 'قيام' : 'جلوس'}</span>
+                        {activeForeignNation && <NationFlagSvg nationId={activeForeignNation.id} className="w-4 h-3" />}
+                      </button>
+                      {hud.foreignSeatedNation && activeForeignNation && !activeForeignNation.atWar && (
+                        <>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-foreign-talk="greet"
+                            onClick={() => onTalkForeignPresident('greet')}
+                            className="py-1.5 bg-sky-800 border border-sky-300/50 text-sky-100 text-[11px] font-black cursor-pointer"
+                          >
+                            ترحيب
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-foreign-talk="alliance"
+                            onClick={() => onTalkForeignPresident('alliance')}
+                            className="py-1.5 bg-emerald-800 border border-emerald-300/50 text-emerald-100 text-[11px] font-black cursor-pointer"
+                          >
+                            تحالف
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-foreign-talk="trade"
+                            onClick={() => onTalkForeignPresident('trade')}
+                            className="py-1.5 bg-amber-700 border border-amber-300/50 text-amber-100 text-[11px] font-black cursor-pointer"
+                          >
+                            اتفاق
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 4: WEAPONS */}
+              {activeTab === 'weapons' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {WEAPON_ORDER.map((w) => {
+                      const s = getWeaponStats(w, hud.upgrades);
+                      const selected = hud.activeWeapon === w;
+                      const magPct = Math.max(0, Math.min(100, (hud.weaponMag[w] / Math.max(1, s.magSize)) * 100));
+                      return (
+                        <button
+                          key={w}
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={s.shortLabel}
+                          onClick={() => {
+                            onSelectWeapon(w);
+                            setMenuOpen(false);
+                          }}
+                          className={`relative px-2 py-2 border flex items-center justify-center gap-1.5 text-[11px] font-black cursor-pointer overflow-hidden ${
+                            selected
+                              ? 'bg-amber-400 border-amber-200 text-slate-950'
+                              : 'bg-slate-800/90 border-slate-600 text-white hover:bg-slate-700'
+                          }`}
+                        >
+                          <WeaponIconSvg weapon={w} className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{s.shortLabel}</span>
+                          <span
+                            className={`absolute bottom-0 left-0 h-0.5 ${selected ? 'bg-slate-950' : 'bg-amber-300'}`}
+                            style={{ width: `${magPct}%` }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-holster-trigger="true"
+                      onClick={onToggleWeaponHolster}
+                      className={`py-2 px-2 border text-xs font-black cursor-pointer ${
+                        hud.weaponHolstered
+                          ? 'bg-emerald-500 border-emerald-200 text-slate-950'
+                          : 'bg-slate-800 border-white/30 text-white hover:bg-slate-700'
+                      }`}
+                    >
+                      {hud.weaponHolstered ? 'إظهار السلاح' : 'إخفاء السلاح'}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        onFireSalvo();
+                        setMenuOpen(false);
+                      }}
+                      className="py-2 px-2 bg-rose-800/90 hover:bg-rose-700 border border-rose-300/60 text-white text-xs font-black cursor-pointer"
+                    >
+                      وابل المنظومات [F]
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-jump-trigger="true"
+                      onClick={() => {
+                        onJump();
+                        setMenuOpen(false);
+                      }}
+                      className="py-2 px-2 bg-slate-800 hover:bg-slate-700 border border-white/30 text-white text-xs font-black cursor-pointer"
+                    >
+                      قفز [Shift]
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 5: 13 NATIONS DIPLOMACY & CONVOY */}
+              {activeTab === 'nations' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {hud.nations.map((nation) => (
+                    <div
+                      key={nation.id}
+                      data-nation-row={nation.id}
+                      aria-label={nation.nameAr}
+                      className={`flex items-center justify-between gap-2 px-2 py-1.5 border ${
+                        nation.atWar
+                          ? 'bg-red-950/80 border-red-500/70'
+                          : nation.allied
+                          ? 'bg-emerald-950/75 border-emerald-400/70'
+                          : 'bg-slate-900/90 border-slate-700/80'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <NationFlagSvg nationId={nation.id} className="w-5 h-3.5" />
+                        <span className="text-[11px] font-bold text-white whitespace-nowrap">
+                          {nation.nameAr}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!nation.atWar ? (
+                          <>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              data-nation-convoy={nation.id}
+                              aria-label={`موكب إلى ${nation.nameAr}`}
+                              onClick={() => {
+                                onStartDiplomaticConvoy(nation.id);
+                                setMenuOpen(false);
+                              }}
+                              className="px-2 h-6 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center cursor-pointer"
+                            >
+                              موكب
+                            </button>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              data-nation-war={nation.id}
+                              aria-label={`حرب ضد ${nation.nameAr}`}
+                              onClick={() => onDeclareWarNation(nation.id)}
+                              className="px-2 h-6 bg-red-700 hover:bg-red-600 text-white text-[10px] font-black flex items-center justify-center cursor-pointer"
+                            >
+                              حرب
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-nation-peace={nation.id}
+                            aria-label={`سلام مع ${nation.nameAr}`}
+                            onClick={() => onMakePeaceNation(nation.id)}
+                            className="px-2.5 h-6 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-black flex items-center justify-center cursor-pointer"
+                          >
+                            سلام
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* TAB 6: SYSTEM SETTINGS */}
+              {activeTab === 'system' && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={onCycleTimeOfDay}
+                    className="py-2 px-2 bg-slate-800 hover:bg-slate-700 border border-white/25 text-white text-xs font-black cursor-pointer"
+                  >
+                    الوقت: {timeLabel}
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={onCycleWeather}
+                    className="py-2 px-2 bg-slate-800 hover:bg-slate-700 border border-white/25 text-white text-xs font-black cursor-pointer"
+                  >
+                    الطقس: {weatherLabel}
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      onToggleZoom();
+                      setMenuOpen(false);
+                    }}
+                    className={`py-2 px-2 border text-xs font-black cursor-pointer ${
+                      hud.isZoomed
+                        ? 'bg-amber-400 border-amber-200 text-slate-950'
+                        : 'bg-slate-800 hover:bg-slate-700 border-white/25 text-white'
+                    }`}
+                  >
+                    المنظار [Z]
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-thermal-trigger="true"
+                    onClick={() => {
+                      onToggleThermal();
+                      setMenuOpen(false);
+                    }}
+                    className={`py-2 px-2 border text-xs font-black cursor-pointer ${
+                      hud.thermalActive
+                        ? 'bg-emerald-400 border-emerald-200 text-slate-950'
+                        : 'bg-slate-800 hover:bg-slate-700 border-white/25 text-emerald-300'
+                    }`}
+                  >
+                    حراري [X]
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={onToggleMute}
+                    className="py-2 px-2 bg-slate-800 hover:bg-slate-700 border border-white/25 text-white text-xs font-black cursor-pointer"
+                  >
+                    {hud.muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPhoneOpen(true);
+                    }}
+                    className="py-2 px-2 bg-emerald-700 hover:bg-emerald-600 border border-emerald-300/70 text-white text-xs font-black cursor-pointer"
+                  >
+                    الهاتف
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onPause();
+                    }}
+                    className="py-2 px-2 bg-rose-800 hover:bg-rose-700 border border-rose-300/60 text-white text-xs font-black cursor-pointer col-span-2"
+                  >
+                    إيقاف مؤقت
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* RESERVE DEPLOYMENT QUANTITY PICKER MODAL */}
       {showReservePicker && (
@@ -1223,10 +2097,10 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM ROW — Walk Stick & Restored Classic Labeled Arabic Buttons */}
-      <div className="relative z-10 flex items-end justify-between w-full gap-1.5 sm:gap-2">
-        {/* BOTTOM-LEFT: Multi-Touch Safe Walk Thumbstick + Labeled Squad & Armor Orders */}
-        <div data-hud-interactive="true" className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
+      {/* BOTTOM ROW — Clean Walk Stick (Left) + Single Menu Button & Fire Circle (Right) */}
+      <div className="relative z-10 flex items-end justify-between w-full gap-2">
+        {/* BOTTOM-LEFT: Walk Thumbstick */}
+        <div data-hud-interactive="true" className="pointer-events-auto flex items-end">
           <div
             ref={stickRef}
             aria-label="عصا الحركة"
@@ -1251,836 +2125,212 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
             />
           </div>
-
-          {hud.combatMode === 'ground' && (
-            <div className="flex flex-col gap-1 mb-0.5">
-              {squadButtons.map((btn) => {
-                const active = hud.squadOrder === btn.id;
-                return (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={btn.label}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onSelectSquadOrder(btn.id);
-                    }}
-                    className={`px-1.5 sm:px-2 h-6 sm:h-7 border text-[10px] sm:text-xs font-black flex items-center justify-center cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-emerald-400 border-emerald-200 text-slate-950'
-                        : 'bg-black/60 border-white/35 text-white hover:bg-white/20'
-                    }`}
-                  >
-                    {btn.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {(hud.combatMode === 'ground' || hud.combatMode === 'tank') && (
-            <div className="flex flex-col gap-1 mb-0.5">
-              {tankCommandButtons.map((btn) => {
-                const active = hud.tankOrder === btn.id;
-                return (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    tabIndex={-1}
-                    {...btn.dataAttr}
-                    aria-label={`أمر الدبابات ${btn.label}`}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onTankOrder(btn.id, btn.id !== 'hold');
-                    }}
-                    className={`px-1.5 sm:px-2 h-6 sm:h-7 border text-[10px] sm:text-xs font-black flex items-center justify-center cursor-pointer transition-colors ${
-                      active
-                        ? btn.activeCls
-                        : 'bg-black/60 border-amber-300/40 text-amber-100 hover:bg-white/20'
-                    }`}
-                  >
-                    {btn.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
 
-        {/* BOTTOM-RIGHT: Restored Classic Arabic Tactical Action Buttons */}
-        <div data-hud-interactive="true" className="pointer-events-auto flex flex-col items-end gap-1">
-          {/* Contextual HQ & Intelligence Room Bar */}
-          {hud.combatMode === 'ground' &&
-            (hud.insideEmbassy || hud.nearIntelConsole || hud.nearHqDesk || hud.hqSeated) && (
-              <div className="flex items-center gap-1 flex-wrap justify-end">
-                {(hud.nearHqDesk || hud.hqSeated) && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-hq-seat="true"
-                    aria-label={hud.hqSeated ? 'القيام من كرسي القيادة [C]' : 'الجلوس على كرسي القيادة [C]'}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onToggleHqSeat();
-                    }}
-                    className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                      hud.hqSeated
-                        ? 'bg-amber-400 border-amber-100 text-slate-950'
-                        : 'bg-amber-900/85 hover:bg-amber-700 border-amber-300/75 text-amber-100'
-                    }`}
-                  >
-                    <span>{hud.hqSeated ? 'قيام' : 'كرسي'}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-listen-trigger="true"
-                  aria-label="التنصّت والاستماع الاستخباراتي"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleListening();
-                  }}
-                  className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                    hud.listeningActive
-                      ? 'bg-emerald-400 border-emerald-100 text-slate-950'
-                      : 'bg-[rgba(12,24,38,0.85)] hover:bg-emerald-800/80 border-emerald-300/60 text-emerald-100'
-                  }`}
-                >
-                  <span>تنصّت</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-truce-trigger="true"
-                  aria-label="تفاوض وهدنة مؤقتة"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onNegotiate('truce');
-                  }}
-                  className={`relative px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors overflow-hidden ${
-                    hud.truceActive
-                      ? 'bg-sky-400 border-sky-100 text-slate-950'
-                      : 'bg-[rgba(12,24,38,0.85)] hover:bg-sky-700/80 border-sky-300/60 text-sky-100'
-                  }`}
-                >
-                  <span>هدنة</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-escalate-trigger="true"
-                  aria-label="تصعيد ورفع المعنويات"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onNegotiate('escalate');
-                  }}
-                  className="px-2 h-7 rounded border bg-rose-900/85 hover:bg-rose-700 border-rose-300/70 text-rose-100 text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors"
-                >
-                  <span>تصعيد</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-scan-secret="true"
-                  aria-label={`رصد المواقع السرية ${hud.secretSitesRevealed}/${hud.secretSitesTotal}`}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onScanSecretSites();
-                  }}
-                  className="px-2 h-7 rounded border bg-indigo-900/85 hover:bg-indigo-700 border-indigo-300/70 text-indigo-100 text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <span>رصد {hud.secretSitesRevealed}/{hud.secretSitesTotal}</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-joint-strike="true"
-                  disabled={hud.supportCooldownPct.joint_strike > 0}
-                  aria-label="قصف مشترك على المواقع السرية"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onTriggerSupportOp('joint_strike');
-                  }}
-                  className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors ${
-                    hud.supportCooldownPct.joint_strike <= 0
-                      ? 'bg-amber-600/90 hover:bg-amber-500 border-amber-200 text-white'
-                      : 'bg-black/55 border-white/25 text-slate-400 cursor-not-allowed'
-                  }`}
-                >
-                  <span>قصف مشترك</span>
-                </button>
-              </div>
-            )}
-
-          {/* Contextual Foreign Presidential Palace Guest Chair & Diplomacy Bar */}
-          {hud.combatMode === 'ground' && (hud.nearForeignChair !== null || hud.foreignSeatedNation !== null) && (
-            <div className="flex items-center gap-1 flex-wrap justify-end">
+        {/* CENTER-BOTTOM MICRO-STRIPS (Strictly only when seated on parade stand or nuke targeting) */}
+        <div data-hud-interactive="true" className="pointer-events-auto flex items-center gap-1.5">
+          {hud.paradeSeated && (
+            <div
+              dir="rtl"
+              data-parade-bar="true"
+              className="flex items-center gap-1 bg-[rgba(11,19,31,0.9)] border border-amber-400/75 px-1.5 py-1 text-white"
+            >
               <button
                 type="button"
                 tabIndex={-1}
-                data-foreign-seat="true"
-                aria-label={hud.foreignSeatedNation ? 'القيام من كرسي الضيف [C]' : 'الجلوس أمام الرئيس [C]'}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleForeignSeat();
-                }}
-                className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                  hud.foreignSeatedNation
-                    ? 'bg-amber-400 border-amber-100 text-slate-950'
-                    : 'bg-amber-900/85 hover:bg-amber-700 border-amber-300/75 text-amber-100'
+                data-parade-toggle-active="true"
+                onClick={onToggleParadeActive}
+                className={`px-2 py-1 border text-[10px] sm:text-xs font-black cursor-pointer ${
+                  hud.paradeActive
+                    ? 'bg-rose-600 hover:bg-rose-500 border-rose-200 text-white'
+                    : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-200 text-slate-950'
                 }`}
               >
-                <span>{hud.foreignSeatedNation ? 'قيام' : 'جلوس'}</span>
-                {activeForeignNation && <NationFlagSvg nationId={activeForeignNation.id} className="w-4 h-3" />}
-              </button>
-
-              {hud.foreignSeatedNation && activeForeignNation && !activeForeignNation.atWar && (
-                <>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-foreign-talk="greet"
-                    aria-label="حديث دبلوماسي"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onTalkForeignPresident('greet');
-                    }}
-                    className="px-2 h-7 rounded border bg-[rgba(12,24,38,0.88)] hover:bg-sky-700/85 border-sky-300/65 text-sky-100 text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors"
-                  >
-                    <span>ترحيب</span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-foreign-talk="alliance"
-                    aria-label="تحالف استراتيجي"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onTalkForeignPresident('alliance');
-                    }}
-                    className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors ${
-                      activeForeignNation.allied
-                        ? 'bg-emerald-400 border-emerald-100 text-slate-950'
-                        : 'bg-emerald-800/85 hover:bg-emerald-700 border-emerald-300/70 text-emerald-100'
-                    }`}
-                  >
-                    <span>تحالف</span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-foreign-talk="trade"
-                    aria-label="اتفاق تعاون"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onTalkForeignPresident('trade');
-                    }}
-                    className="px-2 h-7 rounded border bg-amber-700/85 hover:bg-amber-600 border-amber-300/70 text-amber-100 text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors"
-                  >
-                    <span>اتفاق</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Contextual Convoy Mode Bar (3 Humvees + 5 Tahoes) */}
-          {hud.combatMode === 'convoy' && (
-            <div className="flex items-center gap-1 flex-wrap justify-end">
-              <button
-                type="button"
-                tabIndex={-1}
-                data-convoy-trigger="true"
-                aria-label="ترجّل من الموكب [C]"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleConvoy();
-                }}
-                className="px-2 h-7 rounded border bg-amber-500 hover:bg-amber-400 border-amber-200 text-slate-950 text-[10px] sm:text-xs font-black flex items-center cursor-pointer"
-              >
-                <span>ترجّل</span>
+                {hud.paradeActive ? 'إيقاف' : 'بدء'}
               </button>
               <button
                 type="button"
                 tabIndex={-1}
-                data-convoy-drive-mode="true"
-                aria-label={hud.convoyDriveMode === 'chauffeur' ? 'سائق آلي' : 'قيادة يدوية'}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onSetConvoyDriveMode(hud.convoyDriveMode === 'chauffeur' ? 'manual' : 'chauffeur');
-                }}
-                className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer ${
-                  hud.convoyDriveMode === 'chauffeur'
-                    ? 'bg-emerald-400 border-emerald-100 text-slate-950'
-                    : 'bg-slate-800/85 border-white/45 text-white'
-                }`}
+                data-parade-prev="true"
+                onClick={() => onCycleParadeMode(-1)}
+                className="px-2 py-1 bg-slate-800 hover:bg-slate-700 border border-white/25 text-[10px] sm:text-xs font-black cursor-pointer"
               >
-                <span>{hud.convoyDriveMode === 'chauffeur' ? 'سائق آلي' : 'يدوي'}</span>
+                السابق
+              </button>
+              <span className="px-1.5 text-[10px] sm:text-xs font-black text-amber-300 whitespace-nowrap">
+                {currentParadeLabel}
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-parade-next="true"
+                onClick={() => onCycleParadeMode(1)}
+                className="px-2 py-1 bg-slate-800 hover:bg-slate-700 border border-white/25 text-[10px] sm:text-xs font-black cursor-pointer"
+              >
+                التالي
               </button>
               <button
                 type="button"
                 tabIndex={-1}
-                data-poetry-trigger="true"
-                aria-label="صوتيات وقصيدة الموكب"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onSetPoetryTrack((hud.poetryTrackIndex + 1) % 5);
-                }}
-                className={`px-2 h-7 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer ${
-                  hud.poetryTrackIndex > 0
-                    ? 'bg-amber-400 border-amber-100 text-slate-950'
-                    : 'bg-slate-800/85 border-amber-300/60 text-amber-200'
-                }`}
+                data-parade-standup="true"
+                onClick={onToggleParadeSeat}
+                className="px-2 py-1 bg-slate-700 hover:bg-slate-600 border border-white/30 text-white text-[10px] sm:text-xs font-black cursor-pointer"
               >
-                <span>قصيدة {hud.poetryTrackIndex > 0 ? hud.poetryTrackIndex : ''}</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-convoy-horn="true"
-                aria-label="بوق الموكب"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onConvoyHorn();
-                }}
-                className="px-2 h-7 rounded border bg-slate-800/85 hover:bg-slate-700 border-white/45 text-white text-[10px] sm:text-xs font-black flex items-center cursor-pointer"
-              >
-                <span>بوق</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-convoy-home="true"
-                aria-label="العودة للمقر"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onStartDiplomaticConvoy('home');
-                }}
-                className="px-2 h-7 rounded border bg-sky-700/85 hover:bg-sky-600 border-sky-300/60 text-white text-[10px] sm:text-xs font-black flex items-center cursor-pointer"
-              >
-                <span>المقر</span>
+                قيام
               </button>
             </div>
           )}
 
-          {/* Sub-Row 1: Restored Classic Arabic Buttons (نووي · الخلية · احتياط · الدول · دعم · دبابة · طيران) */}
-          <div className="flex items-center gap-1 flex-wrap justify-end">
-            {/* Nuclear Strike Button */}
+          {hud.nukeTargetingActive && (
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 tabIndex={-1}
                 data-nuke-trigger="true"
-                disabled={!hud.nukeReady && !hud.nukeTargetingActive}
-                aria-label={hud.nukeTargetingActive ? 'تأكيد الضربة النووية [N]' : 'تحديد مكان القنبلة النووية [N]'}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onLaunchNuke();
-                }}
-                className={`relative px-1.5 sm:px-2 h-7 sm:h-8 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-all overflow-hidden ${
-                  hud.nukeTargetingActive
-                    ? 'bg-amber-400 hover:bg-amber-300 border-red-500 text-slate-950 shadow-[0_0_12px_rgba(245,158,11,0.9)]'
-                    : hud.nukeReady
-                    ? 'bg-red-700/90 hover:bg-red-600 border-amber-300/80 text-white'
-                    : 'bg-black/60 border-white/25 text-slate-400 cursor-not-allowed'
-                }`}
+                onClick={onLaunchNuke}
+                className="px-2.5 h-8 bg-amber-400 hover:bg-amber-300 border border-red-500 text-slate-950 text-xs font-black cursor-pointer"
               >
-                <span>{hud.nukeTargetingActive ? 'إطلاق نووي' : 'نووي'}</span>
-                {!hud.nukeReady && !hud.nukeTargetingActive && (
-                  <span
-                    className="absolute bottom-0 left-0 h-0.5 bg-red-400"
-                    style={{ width: `${Math.max(5, 100 - hud.nukeCooldownPct * 100)}%` }}
-                  />
-                )}
+                إطلاق نووي
               </button>
-              {hud.nukeTargetingActive && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-nuke-cancel="true"
-                  aria-label="إلغاء التحديد النووي"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onCancelNukeTargeting();
-                  }}
-                  className="px-1.5 h-7 sm:h-8 rounded bg-black/75 border border-white/40 text-white text-xs font-black flex items-center justify-center cursor-pointer hover:bg-red-600"
-                >
-                  ×
-                </button>
-              )}
-            </div>
-
-            {/* Sleeper Cell Covert Strike */}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-sleeper-trigger="true"
-              disabled={!hud.sleeperReady}
-              aria-label="تفعيل الخلية النائمة [K]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onActivateSleeperCell();
-              }}
-              className={`relative px-1.5 sm:px-2 h-7 sm:h-8 rounded border text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors overflow-hidden ${
-                hud.sleeperReady
-                  ? 'bg-rose-900/90 hover:bg-rose-700 border-rose-300/75 text-white'
-                  : 'bg-black/60 border-white/25 text-slate-400 cursor-not-allowed'
-              }`}
-            >
-              <span>الخلية</span>
-              {!hud.sleeperReady && (
-                <span
-                  className="absolute bottom-0 left-0 h-0.5 bg-rose-400"
-                  style={{ width: `${Math.max(5, 100 - hud.sleeperCooldownPct * 100)}%` }}
-                />
-              )}
-            </button>
-
-            {/* Reserve Quantity Picker Trigger */}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-reserves-trigger="true"
-              aria-label="تعبئة قوات الاحتياط"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setShowNationsDrawer(false);
-                setShowOpsDrawer(false);
-                setShowArsenalDrawer(false);
-                setShowReservePicker((v) => !v);
-              }}
-              className={`px-1.5 sm:px-2 h-7 sm:h-8 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                showReservePicker || hud.reservesMobilized
-                  ? 'bg-emerald-500 border-emerald-200 text-slate-950'
-                  : 'bg-emerald-800/90 hover:bg-emerald-600 border-emerald-300/75 text-white'
-              }`}
-            >
-              <span>احتياط</span>
-            </button>
-
-            {/* 13 Nations Diplomacy & Convoy Drawer */}
-            <div className="relative">
               <button
                 type="button"
                 tabIndex={-1}
-                data-nations-trigger="true"
-                aria-label="الدول والدبلوماسية والمواكب"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowNationsDrawer((v) => !v);
-                  setShowOpsDrawer(false);
-                  setShowArsenalDrawer(false);
-                  setShowReservePicker(false);
-                }}
-                className={`px-1.5 sm:px-2 h-7 sm:h-8 border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                  showNationsDrawer
-                    ? 'bg-amber-400 border-amber-100 text-slate-950'
-                    : 'bg-[rgba(15,23,42,0.82)] hover:bg-amber-500/85 border-amber-300/70 text-amber-200'
-                }`}
+                data-nuke-cancel="true"
+                aria-label="إلغاء التحديد النووي"
+                onClick={onCancelNukeTargeting}
+                className="px-2 h-8 bg-black/80 hover:bg-red-600 border border-white/40 text-white text-xs font-black cursor-pointer"
               >
-                <span>الدول ▾</span>
+                ×
               </button>
-
-              {showNationsDrawer && (
-                <div
-                  dir="rtl"
-                  className="absolute bottom-full right-0 mb-1.5 bg-[rgba(10,16,26,0.96)] border border-amber-400/65 p-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1 w-[245px] sm:w-[330px] max-h-[210px] overflow-y-auto shadow-2xl z-40"
-                >
-                  {hud.nations.map((nation) => (
-                    <div
-                      key={nation.id}
-                      data-nation-row={nation.id}
-                      aria-label={nation.nameAr}
-                      className={`flex items-center justify-between gap-1.5 px-1.5 py-1 border ${
-                        nation.atWar
-                          ? 'bg-red-950/80 border-red-500/70'
-                          : nation.allied
-                          ? 'bg-emerald-950/75 border-emerald-400/70'
-                          : 'bg-slate-900/90 border-slate-700/80'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <NationFlagSvg nationId={nation.id} className="w-5 h-3.5" />
-                        <span className="text-[10px] font-bold text-white truncate">
-                          {nation.nameAr}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {!nation.atWar ? (
-                          <>
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              data-nation-convoy={nation.id}
-                              aria-label={`موكب إلى ${nation.nameAr}`}
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                onStartDiplomaticConvoy(nation.id);
-                                setShowNationsDrawer(false);
-                              }}
-                              className="px-1.5 h-5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[9px] font-black flex items-center justify-center cursor-pointer"
-                            >
-                              موكب
-                            </button>
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              data-nation-war={nation.id}
-                              aria-label={`حرب ضد ${nation.nameAr}`}
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                onDeclareWarNation(nation.id);
-                              }}
-                              className="px-1.5 h-5 bg-red-700 hover:bg-red-600 text-white text-[9px] font-black flex items-center justify-center cursor-pointer"
-                            >
-                              حرب
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            data-nation-peace={nation.id}
-                            aria-label={`سلام مع ${nation.nameAr}`}
-                            onClick={(e) => {
-                              e.currentTarget.blur();
-                              onMakePeaceNation(nation.id);
-                            }}
-                            className="px-2 h-5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[9px] font-black flex items-center justify-center cursor-pointer"
-                          >
-                            سلام
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
+          )}
+        </div>
 
-            {/* Tactical Ops Drawer */}
-            <div className="relative">
-              <button
-                type="button"
-                tabIndex={-1}
-                data-ops-trigger="true"
-                aria-label="قائمة الدعم التكتيكي"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowOpsDrawer((v) => !v);
-                  setShowArsenalDrawer(false);
-                  setShowNationsDrawer(false);
-                  setShowReservePicker(false);
-                }}
-                className={`px-1.5 sm:px-2 h-7 sm:h-8 border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                  showOpsDrawer
-                    ? 'bg-emerald-400 border-emerald-100 text-slate-950'
-                    : 'bg-[rgba(15,23,42,0.82)] hover:bg-emerald-500/80 border-emerald-300/65 text-white'
-                }`}
-              >
-                <span>دعم ▾</span>
-              </button>
-
-              {showOpsDrawer && (
-                <div
-                  dir="rtl"
-                  className="absolute bottom-full right-0 mb-1.5 bg-[rgba(10,16,26,0.96)] border border-emerald-400/60 p-1.5 grid grid-cols-2 gap-1 w-[215px] sm:w-[250px] shadow-2xl z-30"
-                >
-                  {opsItems.map((op) => {
-                    const pct = hud.supportCooldownPct[op.id];
-                    const ready = pct <= 0;
-                    return (
-                      <button
-                        key={op.id}
-                        type="button"
-                        tabIndex={-1}
-                        data-op-id={op.id}
-                        aria-label={op.label}
-                        disabled={!ready}
-                        onClick={(e) => {
-                          e.currentTarget.blur();
-                          onTriggerSupportOp(op.id);
-                          setShowOpsDrawer(false);
-                        }}
-                        className={`relative px-2 h-8 border flex items-center justify-start gap-1.5 text-[10px] font-black overflow-hidden ${
-                          ready
-                            ? 'bg-slate-800/90 hover:bg-emerald-500 hover:text-slate-950 text-white border-slate-600 cursor-pointer'
-                            : 'bg-slate-900/75 text-slate-500 border-slate-800 cursor-not-allowed'
-                        }`}
-                      >
-                        <OpIconSvg op={op.id} className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{op.label}</span>
-                        <span
-                          className={`absolute bottom-0 left-0 h-0.5 ${ready ? 'bg-emerald-400' : 'bg-amber-400/60'}`}
-                          style={{ width: `${Math.max(4, 100 - pct * 100)}%` }}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Drivable Battle Tank Toggle [B] + Tank Smoke [Q] */}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-tank-trigger="true"
-              aria-label={hud.combatMode === 'tank' ? 'ترجّل من الدبابة [B]' : 'قيادة الدبابة [B]'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setShowNationsDrawer(false);
-                setShowOpsDrawer(false);
-                setShowArsenalDrawer(false);
-                setShowReservePicker(false);
-                onToggleTank();
-              }}
-              className={`px-1.5 sm:px-2 h-7 sm:h-8 rounded border text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer transition-colors ${
-                hud.combatMode === 'tank'
-                  ? 'bg-emerald-500 hover:bg-emerald-400 border-emerald-200 text-slate-950'
-                  : 'bg-[rgba(15,23,42,0.82)] hover:bg-emerald-600/80 border-emerald-300/65 text-white'
-              }`}
-            >
-              <TankSilhouetteSvg className="w-3.5 h-3.5" />
-              <span>{hud.combatMode === 'tank' ? 'ترجّل' : 'دبابة'}</span>
-            </button>
-
-            {hud.combatMode === 'tank' && (
-              <button
-                type="button"
-                tabIndex={-1}
-                data-smoke-trigger="true"
-                aria-label="دخان تمويه الدبابة [Q]"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onDeploySmoke();
-                }}
-                className="px-1.5 sm:px-2 h-7 sm:h-8 rounded bg-slate-700/90 hover:bg-slate-600 border border-slate-300/70 text-white text-[10px] sm:text-xs font-black flex items-center cursor-pointer"
-              >
-                <span>دخان</span>
-              </button>
+        {/* BOTTOM-RIGHT: Single Organized Menu Button + Fire Circle */}
+        <div data-hud-interactive="true" className="pointer-events-auto flex items-end gap-2">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-command-menu-trigger="true"
+            aria-label="فتح قائمة الأوامر"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setMenuOpen((v) => !v);
+            }}
+            className={`px-3.5 h-10 sm:h-11 border-2 text-xs sm:text-sm font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+              menuOpen
+                ? 'bg-amber-400 border-amber-100 text-slate-950'
+                : 'bg-[rgba(12,20,32,0.88)] hover:bg-amber-500/90 hover:text-slate-950 border-amber-300/80 text-amber-200'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+            <span>القائمة</span>
+            {phonePlaybackActive && (
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
             )}
+          </button>
 
-            {/* Unified Carrier Jet Launch / Glideslope Landing */}
-            <div className="relative">
-              {hud.combatMode === 'ground' || hud.combatMode === 'tank' || hud.combatMode === 'convoy' ? (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-flight-trigger="true"
-                  aria-label="إقلاع المقاتلة [G]"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setShowOpsDrawer(false);
-                    setShowArsenalDrawer(false);
-                    setShowNationsDrawer(false);
-                    setShowReservePicker(false);
-                    onLaunchJet('stealth_jet');
-                  }}
-                  className="px-1.5 sm:px-2 h-7 sm:h-8 bg-[rgba(15,23,42,0.82)] hover:bg-sky-500/80 border border-sky-300/70 text-white text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer"
-                >
-                  <FighterJetSvg className="w-3.5 h-3.5" />
-                  <span>طيران</span>
-                </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-fire-trigger="true"
+            aria-label={hud.nukeTargetingActive ? 'تأكيد إطلاق النووي [Space]' : 'إطلاق النار [Space]'}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              onVirtualFire(true);
+            }}
+            onPointerUp={() => onVirtualFire(false)}
+            onPointerLeave={() => onVirtualFire(false)}
+            onPointerCancel={() => onVirtualFire(false)}
+            className={`hud-fire-circle w-15 h-15 sm:w-22 sm:h-22 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
+              hud.nukeTargetingActive
+                ? 'bg-amber-500/80 border-red-400 text-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.8)]'
+                : 'bg-white/15 active:bg-amber-400/50 border-white/75 text-white'
+            }`}
+          >
+            <MilitaryMissileSvg className="w-7 h-7 sm:w-10 sm:h-10" />
+          </button>
+        </div>
+      </div>
+
+      {/* LIVE INTELLIGENCE DRONE RECONNAISSANCE MONITOR */}
+      {hud.intelDroneMonitorOpen && (
+        <div
+          dir="rtl"
+          data-hud-interactive="true"
+          data-drone-monitor-panel="true"
+          className="pointer-events-auto absolute top-11 left-2 sm:top-14 sm:left-3.5 z-25 w-48 sm:w-64 bg-[#071019] border-2 border-cyan-400/85 shadow-2xl overflow-hidden"
+        >
+          <div className="flex items-center justify-between px-1.5 py-1 bg-[#0b1824] border-b border-cyan-400/30 text-white">
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="text-[10px] font-black text-cyan-300">شاشة المراقبة</span>
+            </div>
+            <div className="flex items-center gap-1">
+              {hud.intelDronesActiveCount > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-drone-prev="true"
+                    onClick={() => onCycleIntelDroneFeed(-1)}
+                    className="px-1.5 py-0.5 bg-slate-800 border border-white/20 text-[10px] font-black cursor-pointer"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-drone-next="true"
+                    onClick={() => onCycleIntelDroneFeed(1)}
+                    className="px-1.5 py-0.5 bg-slate-800 border border-white/20 text-[10px] font-black cursor-pointer"
+                  >
+                    ›
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
                   tabIndex={-1}
-                  data-flight-trigger="true"
-                  aria-label="هبوط على الحاملة [V]"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onReturnGround();
-                  }}
-                  className="px-1.5 sm:px-2 h-7 sm:h-8 bg-amber-500/90 hover:bg-amber-400 border border-amber-200 text-slate-950 text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer"
+                  data-intel-drones-trigger="true"
+                  onClick={onLaunchIntelDrones}
+                  className="px-1.5 py-0.5 bg-cyan-500 text-slate-950 text-[10px] font-black cursor-pointer"
                 >
-                  <span>هبوط</span>
+                  إطلاق
                 </button>
               )}
+              <button
+                type="button"
+                tabIndex={-1}
+                data-drone-monitor-close="true"
+                onClick={onToggleIntelDroneMonitor}
+                className="px-1.5 py-0.5 bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-black cursor-pointer"
+              >
+                ×
+              </button>
             </div>
           </div>
-
-          {/* Sub-Row 2: Active Weapon Selector, Weapon Holster, Convoy Quick Board, Salvo, Swap, Jump, and Fire Circle */}
-          <div className="flex items-end gap-1.5 sm:gap-2">
-            <div className="relative flex flex-col items-end gap-1 mb-0.5">
-              {hud.combatMode === 'ground' && (
-                <div className="flex items-center gap-1">
-                  {hud.nearConvoyVehicle && (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      data-convoy-trigger="true"
-                      aria-label="ركوب الموكب [C]"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onToggleConvoy();
-                      }}
-                      className="px-2 h-7 bg-amber-500/90 hover:bg-amber-400 border border-amber-200 text-slate-950 text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer"
-                    >
-                      <ConvoySuvSvg className="w-3.5 h-3.5" />
-                      <span>موكب</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-holster-trigger="true"
-                    aria-label={hud.weaponHolstered ? 'إظهار السلاح [R]' : 'إخفاء السلاح [R]'}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onToggleWeaponHolster();
-                    }}
-                    className={`px-1.5 sm:px-2 h-7 border text-[10px] sm:text-xs font-black flex items-center cursor-pointer transition-colors ${
-                      hud.weaponHolstered
-                        ? 'bg-emerald-500 border-emerald-200 text-slate-950'
-                        : 'bg-black/65 border-white/45 text-white hover:bg-white/20'
-                    }`}
-                  >
-                    <span>{hud.weaponHolstered ? 'إظهار' : 'إخفاء'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label="قائمة الأسلحة [1-9]"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      setShowArsenalDrawer((v) => !v);
-                      setShowOpsDrawer(false);
-                      setShowNationsDrawer(false);
-                      setShowReservePicker(false);
-                    }}
-                    className="px-2 h-7 bg-black/70 border border-white/40 text-amber-300 text-[10px] sm:text-xs font-black flex items-center gap-1 cursor-pointer"
-                  >
-                    <WeaponIconSvg weapon={hud.activeWeapon} className="w-3.5 h-3.5" />
-                    <span>{activeStats.shortLabel} ▾</span>
-                  </button>
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                {hud.combatMode === 'ground' && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-jump-trigger="true"
-                    aria-label="قفز وصعود [Shift]"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      e.currentTarget.blur();
-                      onJump();
-                    }}
-                    className="hud-med-circle w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/12 hover:bg-emerald-500/35 border-2 border-white/65 text-white flex flex-col items-center justify-center cursor-pointer"
-                  >
-                    <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true">
-                      <path d="M12 19V5M5 12l7-7 7 7" />
-                    </svg>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="وابل المنظومات [F]"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onFireSalvo();
-                  }}
-                  className="hud-med-circle w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/12 hover:bg-white/25 border-2 border-white/65 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <MilitaryMissileSvg className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="تبديل السلاح [E]"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    cycleNextWeapon();
-                  }}
-                  className="hud-med-circle relative w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/12 hover:bg-white/25 border-2 border-white/65 text-white flex items-center justify-center cursor-pointer overflow-hidden"
-                >
-                  <WeaponIconSvg weapon={hud.activeWeapon} className="w-4 h-4 sm:w-5 sm:h-5" />
-                  <span
-                    className="absolute bottom-0 left-0 h-1 bg-amber-300"
-                    style={{ width: `${activeMagPct}%` }}
-                  />
-                </button>
-              </div>
-
-              {showArsenalDrawer && (
-                <div
-                  dir="rtl"
-                  className="absolute bottom-full right-0 mb-2 bg-[rgba(10,16,26,0.96)] border border-white/40 p-1.5 grid grid-cols-3 gap-1 w-[225px] sm:w-[270px] shadow-2xl z-30"
-                >
-                  {WEAPON_ORDER.map((w) => {
-                    const s = getWeaponStats(w, hud.upgrades);
-                    const selected = hud.activeWeapon === w;
-                    const magPct = Math.max(0, Math.min(100, (hud.weaponMag[w] / Math.max(1, s.magSize)) * 100));
-                    return (
-                      <button
-                        key={w}
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={s.shortLabel}
-                        onClick={(e) => {
-                          e.currentTarget.blur();
-                          onSelectWeapon(w);
-                          setShowArsenalDrawer(false);
-                        }}
-                        className={`relative px-1.5 h-9 border flex items-center justify-center gap-1 text-[10px] font-black cursor-pointer overflow-hidden ${
-                          selected
-                            ? 'bg-amber-400 border-amber-200 text-slate-950'
-                            : 'bg-slate-800/85 border-slate-600 text-white hover:bg-slate-700'
-                        }`}
-                      >
-                        <WeaponIconSvg weapon={w} className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{s.shortLabel}</span>
-                        <span
-                          className={`absolute bottom-0 left-0 h-0.5 ${selected ? 'bg-slate-950' : 'bg-amber-300'}`}
-                          style={{ width: `${magPct}%` }}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Fire Circle */}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-fire-trigger="true"
-              aria-label={hud.nukeTargetingActive ? 'تأكيد إطلاق النووي [Space]' : 'إطلاق النار [Space]'}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.currentTarget.blur();
-                onVirtualFire(true);
-              }}
-              onPointerUp={() => onVirtualFire(false)}
-              onPointerLeave={() => onVirtualFire(false)}
-              onPointerCancel={() => onVirtualFire(false)}
-              className={`hud-fire-circle w-15 h-15 sm:w-22 sm:h-22 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
-                hud.nukeTargetingActive
-                  ? 'bg-amber-500/80 border-red-400 text-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.8)]'
-                  : 'bg-white/15 active:bg-amber-400/50 border-white/75 text-white'
-              }`}
-            >
-              <MilitaryMissileSvg className="w-7 h-7 sm:w-10 sm:h-10" />
-            </button>
+          <div className="relative w-full aspect-video bg-[#041016]">
+            <canvas
+              ref={droneMonitorCanvasRef}
+              data-drone-monitor-canvas="true"
+              width={256}
+              height={144}
+              className="w-full h-full block"
+            />
           </div>
         </div>
-      </div>
+      )}
+
+      {/* PERSISTENT IN-GAME SMARTPHONE (always mounted so background media never pauses when hidden) */}
+      <InGamePhone
+        visible={phoneOpen}
+        onHide={() => setPhoneOpen(false)}
+        onPlaybackActiveChange={setPhonePlaybackActive}
+      />
     </div>
   );
 };

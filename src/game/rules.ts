@@ -7,6 +7,8 @@ import type {
   InfraId,
   InfraStatus,
   NationId,
+  ParadeCustomConfig,
+  ParadeMode,
   PlayerJetConfig,
   PlayerJetType,
   ReserveDeploySelection,
@@ -120,10 +122,15 @@ export const DESERT_TUNNEL_SPECS: ReadonlyArray<{
   { id: 'tunnel_south', code: 'SILO-03', position: [-165, 0.04, 815] },
 ];
 
+export const CITY_GUARD_LIMIT = 5;
+export const CITY_AIR_DEFENSE_ENABLED = false;
+
+export function isCityZone(x: number, z: number): boolean {
+  return x >= -425 && x <= 135 && z >= -450 && z < 455;
+}
+
 export const ALLIED_TANK_STATIONS: ReadonlyArray<[number, number, number]> = [
-  [-32, 0.04, -18],
-  [32, 0.04, -18],
-  // 8 Desert Mega-Base Reserve Abrams Tanks parked in armored readiness lanes
+  // All 10 Abrams Tanks stationed strictly inside the Southern Desert Mega-Base (0 tanks in the city)
   [-365, 0.04, 510],
   [-335, 0.04, 510],
   [-305, 0.04, 510],
@@ -132,6 +139,8 @@ export const ALLIED_TANK_STATIONS: ReadonlyArray<[number, number, number]> = [
   [-105, 0.04, 510],
   [-75, 0.04, 510],
   [-45, 0.04, 510],
+  [-365, 0.04, 534],
+  [-45, 0.04, 534],
 ];
 
 export const ALLIED_HUMVEE_STATIONS: ReadonlyArray<[number, number, number]> = [
@@ -190,30 +199,18 @@ export const STRATEGIC_SAM_POSITIONS = {
   ],
 } as const;
 
+// Strictly 5 organized city guards (Presidential Gate + Boulevard Checkpoints) — never exceeding 5 in the city
 export const FRONTLINE_SOLDIER_SLOTS: ReadonlyArray<{
   pos: [number, number, number];
   role: 'sniper' | 'infantry';
   branch: 'iraq_army' | 'pmf' | 'ctu' | 'presidential_guard';
   carryFlag?: boolean;
 }> = [
-  { pos: [-6.2, 0.04, 9.4], role: 'infantry', branch: 'presidential_guard', carryFlag: true },
-  { pos: [6.2, 0.04, 9.4], role: 'infantry', branch: 'presidential_guard', carryFlag: true },
-  { pos: [-15.2, 0.04, 9.8], role: 'infantry', branch: 'presidential_guard' },
-  { pos: [15.2, 0.04, 9.8], role: 'infantry', branch: 'presidential_guard' },
-  { pos: [-10.5, 0.04, -10.0], role: 'infantry', branch: 'ctu', carryFlag: true },
-  { pos: [10.5, 0.04, -10.0], role: 'infantry', branch: 'pmf', carryFlag: true },
-  { pos: [-11.8, 0.04, -23.0], role: 'sniper', branch: 'ctu' },
-  { pos: [11.8, 0.04, -23.0], role: 'sniper', branch: 'iraq_army' },
-  { pos: [-28.5, 0.04, -21.0], role: 'infantry', branch: 'iraq_army', carryFlag: true },
-  { pos: [28.5, 0.04, -21.0], role: 'infantry', branch: 'pmf', carryFlag: true },
-  { pos: [-43.0, 0.04, -15.0], role: 'sniper', branch: 'ctu' },
-  { pos: [43.0, 0.04, -15.0], role: 'sniper', branch: 'iraq_army' },
-  { pos: [-10.5, 0.04, -34.0], role: 'infantry', branch: 'iraq_army' },
-  { pos: [10.5, 0.04, -34.0], role: 'infantry', branch: 'pmf' },
-  { pos: [-45.0, 0.04, -30.0], role: 'infantry', branch: 'ctu' },
-  { pos: [45.0, 0.04, -30.0], role: 'infantry', branch: 'iraq_army' },
-  { pos: [-18.0, 0.04, 42.0], role: 'infantry', branch: 'presidential_guard' },
-  { pos: [18.0, 0.04, 42.0], role: 'infantry', branch: 'presidential_guard' },
+  { pos: [-4.8, 0.04, 9.2], role: 'infantry', branch: 'presidential_guard', carryFlag: true },
+  { pos: [4.8, 0.04, 9.2], role: 'infantry', branch: 'presidential_guard', carryFlag: true },
+  { pos: [-8.8, 0.04, -10.5], role: 'infantry', branch: 'ctu' },
+  { pos: [8.8, 0.04, -10.5], role: 'infantry', branch: 'pmf' },
+  { pos: [-11.5, 0.04, -22.5], role: 'sniper', branch: 'iraq_army' },
 ];
 
 export const OUR_HQ_COMPLEX = {
@@ -466,6 +463,8 @@ export interface ResidentialHouseSpec {
   d: number;
   tone: number;
   roofTone: number;
+  style: 0 | 1 | 2 | 3;
+  yawQuarter: 0 | 1 | 2 | 3;
 }
 
 export interface MosqueSpec {
@@ -579,9 +578,11 @@ export const RESIDENTIAL_HOUSE_SPECS: ReadonlyArray<ResidentialHouseSpec> = (() 
         const tz = blk.rows === 1 ? 0.5 : r / (blk.rows - 1);
         const x = Math.round(blk.x0 + (blk.x1 - blk.x0) * tx);
         const z = Math.round(blk.z0 + (blk.z1 - blk.z0) * tz);
-        const w = 7.4 + (idx % 3) * 0.8;
-        const d = 6.8 + ((idx + 1) % 3) * 0.8;
-        const h = 4.6 + (idx % 4) * 1.45;
+        const w = 7.6 + (idx % 3) * 0.85;
+        const d = 7.0 + ((idx + 1) % 3) * 0.85;
+        const style = (idx % 4) as 0 | 1 | 2 | 3;
+        const h = style === 1 ? 6.4 + (idx % 2) * 1.1 : 4.8 + (idx % 3) * 1.15;
+        const yawQuarter = ((r + c + idx) % 4) as 0 | 1 | 2 | 3;
         houses.push({
           id: idx,
           x,
@@ -591,6 +592,8 @@ export const RESIDENTIAL_HOUSE_SPECS: ReadonlyArray<ResidentialHouseSpec> = (() 
           d,
           tone: wallTones[idx % wallTones.length],
           roofTone: roofTones[idx % roofTones.length],
+          style,
+          yawQuarter,
         });
         idx++;
       }
@@ -1036,10 +1039,51 @@ export const HQ_WALL_OBSTACLES: ReadonlyArray<ObstacleBox> = [
   { minX: -13.9, maxX: 13.9, minZ: 37.1, maxZ: 37.9, kind: 'our_wall' },
 ];
 
+export const PARADE_PERIMETER = {
+  minX: -288,
+  maxX: -122,
+  minZ: 626,
+  maxZ: 728,
+  wallHeight: 4.8,
+  wallThick: 1.6,
+  gateHalfGap: 9.0,
+} as const;
+
+export interface ParadeGateSpec {
+  id: 'north' | 'south' | 'west' | 'east';
+  cx: number;
+  cz: number;
+  axis: 'x' | 'z';
+  halfGap: number;
+}
+
+export const PARADE_GATE_SPECS: ReadonlyArray<ParadeGateSpec> = [
+  { id: 'north', cx: -205, cz: PARADE_PERIMETER.minZ, axis: 'x', halfGap: PARADE_PERIMETER.gateHalfGap },
+  { id: 'south', cx: -205, cz: PARADE_PERIMETER.maxZ, axis: 'x', halfGap: PARADE_PERIMETER.gateHalfGap },
+  { id: 'west', cx: PARADE_PERIMETER.minX, cz: 682, axis: 'z', halfGap: PARADE_PERIMETER.gateHalfGap },
+  { id: 'east', cx: PARADE_PERIMETER.maxX, cz: 682, axis: 'z', halfGap: PARADE_PERIMETER.gateHalfGap },
+];
+
+export const PARADE_WALL_OBSTACLES: ReadonlyArray<ObstacleBox> = [
+  // North Parade Wall (gap at x = -214..-196 for North Gate)
+  { minX: PARADE_PERIMETER.minX, maxX: -205 - PARADE_PERIMETER.gateHalfGap, minZ: PARADE_PERIMETER.minZ - 0.9, maxZ: PARADE_PERIMETER.minZ + 0.9, kind: 'training_wall' },
+  { minX: -205 + PARADE_PERIMETER.gateHalfGap, maxX: PARADE_PERIMETER.maxX, minZ: PARADE_PERIMETER.minZ - 0.9, maxZ: PARADE_PERIMETER.minZ + 0.9, kind: 'training_wall' },
+  // South Parade Wall (gap at x = -214..-196 for South Gate)
+  { minX: PARADE_PERIMETER.minX, maxX: -205 - PARADE_PERIMETER.gateHalfGap, minZ: PARADE_PERIMETER.maxZ - 0.9, maxZ: PARADE_PERIMETER.maxZ + 0.9, kind: 'training_wall' },
+  { minX: -205 + PARADE_PERIMETER.gateHalfGap, maxX: PARADE_PERIMETER.maxX, minZ: PARADE_PERIMETER.maxZ - 0.9, maxZ: PARADE_PERIMETER.maxZ + 0.9, kind: 'training_wall' },
+  // West Parade Wall (gap at z = 673..691 for West Gate)
+  { minX: PARADE_PERIMETER.minX - 0.9, maxX: PARADE_PERIMETER.minX + 0.9, minZ: PARADE_PERIMETER.minZ, maxZ: 682 - PARADE_PERIMETER.gateHalfGap, kind: 'training_wall' },
+  { minX: PARADE_PERIMETER.minX - 0.9, maxX: PARADE_PERIMETER.minX + 0.9, minZ: 682 + PARADE_PERIMETER.gateHalfGap, maxZ: PARADE_PERIMETER.maxZ, kind: 'training_wall' },
+  // East Parade Wall (gap at z = 673..691 for East Gate)
+  { minX: PARADE_PERIMETER.maxX - 0.9, maxX: PARADE_PERIMETER.maxX + 0.9, minZ: PARADE_PERIMETER.minZ, maxZ: 682 - PARADE_PERIMETER.gateHalfGap, kind: 'training_wall' },
+  { minX: PARADE_PERIMETER.maxX - 0.9, maxX: PARADE_PERIMETER.maxX + 0.9, minZ: 682 + PARADE_PERIMETER.gateHalfGap, maxZ: PARADE_PERIMETER.maxZ, kind: 'training_wall' },
+];
+
 export const WORLD_OBSTACLES: ReadonlyArray<ObstacleBox> = [
   ...CITY_AND_FOREIGN_OBSTACLES,
   ...HQ_WALL_OBSTACLES,
   ...IRAQ_BORDER_WALL_OBSTACLES,
+  ...PARADE_WALL_OBSTACLES,
 ];
 
 export const PLAYER_JET_ORDER: PlayerJetType[] = ['stealth_jet', 'ru_jet'];
@@ -1703,6 +1747,20 @@ export function getWalkableElevationAt(x: number, z: number, currentFootY = 0): 
         maxElev = Math.max(maxElev, t * 2.2);
       } else if (z >= -21.5 && z < -16.0) {
         maxElev = Math.max(maxElev, 2.2);
+      }
+    }
+  }
+
+  // 5. Grand Military Parade VIP Reviewing Stand + Side Access Ramps (x = -223..-187, z = 630.5..641.5)
+  if (Math.abs(z - PARADE_PLAZA.standZ) <= PARADE_PLAZA.standDepth * 0.5 + 0.4) {
+    const dxStand = Math.abs(x - PARADE_PLAZA.centerX);
+    const halfStandW = PARADE_PLAZA.standWidth * 0.5;
+    if (dxStand <= halfStandW) {
+      maxElev = Math.max(maxElev, PARADE_PLAZA.standHeight);
+    } else if (Math.abs(z - PARADE_PLAZA.standZ) <= 2.4) {
+      const distFromEdge = dxStand - halfStandW;
+      if (distFromEdge > 0 && distFromEdge <= 7.2) {
+        maxElev = Math.max(maxElev, (1 - distFromEdge / 7.2) * PARADE_PLAZA.standHeight);
       }
     }
   }
@@ -2735,14 +2793,14 @@ export function stepUndergroundTunnelLaunch(params: {
       phaseTimer = 0;
     }
   } else if (phase === 'doors_opening') {
-    doorProgress = Math.min(1, doorProgress + dt * 0.95);
+    doorProgress = Math.min(1, doorProgress + dt * 1.45);
     if (doorProgress >= 1) {
       phase = 'emerging';
       phaseTimer = 0;
     }
   } else if (phase === 'emerging') {
     doorProgress = 1;
-    emergeProgress = Math.min(1, emergeProgress + dt * 0.65);
+    emergeProgress = Math.min(1, emergeProgress + dt * 1.0);
     if (emergeProgress >= 1) {
       phase = 'elevating';
       phaseTimer = 0;
@@ -2750,7 +2808,7 @@ export function stepUndergroundTunnelLaunch(params: {
   } else if (phase === 'elevating') {
     doorProgress = 1;
     emergeProgress = 1;
-    elevateProgress = Math.min(1, elevateProgress + dt * 0.85);
+    elevateProgress = Math.min(1, elevateProgress + dt * 1.25);
     if (elevateProgress >= 1) {
       phase = 'launching';
       phaseTimer = 0.25;
@@ -2794,5 +2852,292 @@ export function stepUndergroundTunnelLaunch(params: {
     emergeProgress,
     elevateProgress,
     shouldFireMissile,
+  };
+}
+
+/**
+ * Grand Military Parade Plaza & VIP Reviewing Grandstand inside the 300,000 m² Mega-Base.
+ */
+export const PARADE_PLAZA = {
+  centerX: -205,
+  standZ: 636,
+  standWidth: 36,
+  standDepth: 11,
+  standHeight: 1.55,
+  seatPos: [-205, 1.55, 639.2] as [number, number, number],
+  standWalkPos: [-203.2, 1.55, 639.2] as [number, number, number],
+  avenueCenterZ: 682,
+  avenueMinX: -282,
+  avenueMaxX: -128,
+  avenueMinZ: 650,
+  avenueMaxZ: 722,
+} as const;
+
+export const DEFAULT_PARADE_CUSTOM_CONFIG: ParadeCustomConfig = {
+  branchFilter: 'all',
+  pace: 'normal',
+  includeArmor: true,
+  includeFlyby: false,
+  formationRows: 5,
+};
+
+export const PARADE_PROGRAMS: ReadonlyArray<{ id: ParadeMode; label: string }> = [
+  { id: 'infantry_march', label: 'استعراض المشاة والأعلام' },
+  { id: 'armor_column', label: 'استعراض الدبابات والهمرات' },
+  { id: 'honor_guard', label: 'استعراض الحرس والقوات الخاصة' },
+  { id: 'joint_air_ground', label: 'الاستعراض الجوي المشترك' },
+];
+
+export function isNearParadeStand(x: number, z: number): boolean {
+  return (
+    Math.abs(x - PARADE_PLAZA.seatPos[0]) <= 16.5 &&
+    Math.abs(z - PARADE_PLAZA.seatPos[2]) <= 8.5
+  );
+}
+
+export function isPointNearParadeGate(
+  x: number,
+  z: number,
+  gate: Pick<ParadeGateSpec, 'cx' | 'cz'>,
+  radius = 15,
+): boolean {
+  return Math.hypot(x - gate.cx, z - gate.cz) <= radius;
+}
+
+export function cycleParadeProgram(current: ParadeMode, dir: 1 | -1 = 1): ParadeMode {
+  const idx = PARADE_PROGRAMS.findIndex((p) => p.id === current);
+  const safeIdx = idx < 0 ? 0 : idx;
+  const nextIdx = (safeIdx + dir + PARADE_PROGRAMS.length) % PARADE_PROGRAMS.length;
+  return PARADE_PROGRAMS[nextIdx].id;
+}
+
+/**
+ * Organized motionless ceremonial staging ranks inside Parade Plaza before player starts the parade.
+ */
+export function computeParadeStagingPose(params: {
+  slotIndex: number;
+  totalSlots: number;
+}): { x: number; z: number; yaw: number; speed: number } {
+  const { slotIndex } = params;
+  const cx = PARADE_PLAZA.centerX;
+  const cols = 14;
+  const col = slotIndex % cols;
+  const row = Math.floor(slotIndex / cols);
+  const wingGap = col < 7 ? -4.5 : 4.5;
+  const x = cx + (col - 6.5) * 4.4 + wingGap;
+  const z = 656 + row * 4.6;
+  return { x, z, yaw: 0, speed: 0 };
+}
+
+export function computeParadeUnitPose(params: {
+  slotIndex: number;
+  totalSlots: number;
+  mode: ParadeMode;
+  paradeTime: number;
+  custom?: Partial<ParadeCustomConfig>;
+}): { x: number; z: number; yaw: number; speed: number } {
+  const { slotIndex, mode, paradeTime, custom } = params;
+  const cx = PARADE_PLAZA.centerX;
+  const paceMult = custom?.pace === 'slow' ? 0.65 : custom?.pace === 'brisk' ? 1.45 : 1.0;
+
+  if (mode === 'honor_guard') {
+    // Dual-wing ceremonial review ranks facing North toward the VIP Reviewing Stand
+    const cols = 24;
+    const col = slotIndex % cols;
+    const row = Math.floor(slotIndex / cols);
+    const wingOffset = col < 12 ? -6 : 6;
+    const px = cx + (col - 11.5) * 4.2 + wingOffset;
+    const pz = 656 + row * 4.2;
+    return { x: px, z: pz, yaw: 0, speed: 0 };
+  }
+
+  // Synchronized marching columns moving West -> East along the Parade Avenue past the VIP stand
+  const laneRows = Math.max(3, Math.min(6, Math.round(custom?.formationRows ?? 5)));
+  const rankIdx = Math.floor(slotIndex / laneRows);
+  const laneIdx = slotIndex % laneRows;
+  const span = 148;
+  const speed = (mode === 'armor_column' ? 4.5 : 7.4) * paceMult;
+  const rawX = ((rankIdx * 6.2 + paradeTime * speed) % span) - span * 0.5;
+  const x = cx + rawX;
+  const zBase = mode === 'armor_column' ? 660 : 664;
+  const z = zBase + (laneIdx - (laneRows - 1) * 0.5) * 4.4;
+  return { x, z, yaw: -Math.PI * 0.5, speed };
+}
+
+export function computeParadeVehiclePose(params: {
+  vehicleIndex: number;
+  mode: ParadeMode;
+  paradeTime: number;
+  custom?: Partial<ParadeCustomConfig>;
+}): { x: number; z: number; yaw: number; turretYaw: number; active: boolean } {
+  const { vehicleIndex, mode, paradeTime, custom } = params;
+  const cx = PARADE_PLAZA.centerX;
+  const paceMult = custom?.pace === 'slow' ? 0.65 : custom?.pace === 'brisk' ? 1.45 : 1.0;
+  const customWantsArmor = custom?.includeArmor === true && mode === 'infantry_march';
+  const active =
+    mode === 'armor_column' ||
+    mode === 'joint_air_ground' ||
+    (customWantsArmor && custom?.includeArmor !== false);
+  if (custom?.includeArmor === false && mode !== 'armor_column') {
+    const side = vehicleIndex % 2 === 0 ? -1 : 1;
+    const row = Math.floor(vehicleIndex / 2);
+    return {
+      x: cx + side * 66,
+      z: 658 + row * 9.5,
+      yaw: side < 0 ? -Math.PI * 0.5 : Math.PI * 0.5,
+      turretYaw: 0,
+      active: false,
+    };
+  }
+  if (!active) {
+    // Parked neatly along East-West ceremonial flank bays
+    const side = vehicleIndex % 2 === 0 ? -1 : 1;
+    const row = Math.floor(vehicleIndex / 2);
+    return {
+      x: cx + side * 66,
+      z: 658 + row * 9.5,
+      yaw: side < 0 ? -Math.PI * 0.5 : Math.PI * 0.5,
+      turretYaw: 0,
+      active: false,
+    };
+  }
+  const span = 156;
+  const lane = vehicleIndex % 2;
+  const slot = Math.floor(vehicleIndex / 2);
+  const speed = 11.5 * paceMult;
+  const rawX = ((slot * 20 + paradeTime * speed) % span) - span * 0.5;
+  const x = cx + rawX;
+  const z = 696 + lane * 12;
+  // Salute by turning turret toward VIP stand (-Z) when passing center
+  const distToStand = Math.abs(rawX);
+  const turretYaw = distToStand < 26 ? Math.PI * 0.5 : 0;
+  return {
+    x,
+    z,
+    yaw: -Math.PI * 0.5,
+    turretYaw,
+    active: true,
+  };
+}
+
+export const BALLISTIC_COUNT_PRESETS = [1, 2, 3, 6, 9] as const;
+export const MAX_BALLISTIC_SALVO = 12;
+
+export function normalizeBallisticCount(count: number): number {
+  const n = Math.round(Number.isFinite(count) ? count : 3);
+  return Math.max(1, Math.min(MAX_BALLISTIC_SALVO, n));
+}
+
+export function consumeBallisticQuota(remaining: number): {
+  nextRemaining: number;
+  keepCycleActive: boolean;
+} {
+  const nextRemaining = Math.max(0, Math.round(remaining) - 1);
+  return {
+    nextRemaining,
+    keepCycleActive: nextRemaining > 0,
+  };
+}
+
+export function computeIntelDroneOrbitPose(params: {
+  index: number;
+  total: number;
+  elapsedTime: number;
+  targetX: number;
+  targetZ: number;
+  orbitRadius?: number;
+  altitude?: number;
+}): { x: number; y: number; z: number; yaw: number } {
+  const {
+    index,
+    total,
+    elapsedTime,
+    targetX,
+    targetZ,
+    orbitRadius = 38,
+    altitude = 54,
+  } = params;
+  const safeTotal = Math.max(1, total);
+  const ang = elapsedTime * 0.42 + (index / safeTotal) * Math.PI * 2;
+  const r = orbitRadius + (index % 2) * 10;
+  const x = targetX + Math.cos(ang) * r;
+  const z = targetZ + Math.sin(ang) * r;
+  const y = altitude + (index % 3) * 5.5 + Math.sin(elapsedTime * 1.4 + index) * 1.2;
+  const yaw = Math.atan2(-Math.sin(ang), Math.cos(ang));
+  return { x, y, z, yaw };
+}
+
+/**
+ * Pure ballistic missile flight trajectory step:
+ * - Boost climb (first 1.1s or below 130m): accelerates powerfully straight up & starts pitching toward target azimuth.
+ * - Midcourse ballistic arc: climbs up to high apex (180..360m) while racing toward target XZ.
+ * - Terminal dive: plunges steeply straight onto target coordinates.
+ */
+export function computeBallisticMissileStep(params: {
+  pos: { x: number; y: number; z: number };
+  vel: { x: number; y: number; z: number };
+  target: { x: number; y: number; z: number };
+  elapsedFlight: number;
+  cruiseSpeed: number;
+  dt: number;
+}): {
+  pos: { x: number; y: number; z: number };
+  vel: { x: number; y: number; z: number };
+  climbingClear: boolean;
+} {
+  const dt = Math.max(0.001, Math.min(0.05, params.dt));
+  const dx = params.target.x - params.pos.x;
+  const dz = params.target.z - params.pos.z;
+  const horizDist = Math.hypot(dx, dz);
+  const nx = horizDist > 0.5 ? dx / horizDist : 0;
+  const nz = horizDist > 0.5 ? dz / horizDist : -1;
+
+  let desiredVx = params.vel.x;
+  let desiredVy = params.vel.y;
+  let desiredVz = params.vel.z;
+  let turnBlend = Math.min(1, dt * 3.8);
+
+  if (params.elapsedFlight < 0.75) {
+    // Pure vertical silo exit boost
+    desiredVx = nx * 18;
+    desiredVy = Math.max(110, params.cruiseSpeed * 0.45);
+    desiredVz = nz * 18;
+    turnBlend = Math.min(1, dt * 5.5);
+  } else {
+    const desiredApex = Math.min(340, Math.max(165, horizDist * 0.16));
+    const diveRange = Math.max(220, params.pos.y * 1.15);
+    if (horizDist > diveRange) {
+      // High ballistic ascent / midcourse arc
+      const altErr = desiredApex - params.pos.y;
+      const climbVy = Math.max(-55, Math.min(135, altErr * 0.95));
+      const horizSpeed = Math.sqrt(Math.max(400, params.cruiseSpeed * params.cruiseSpeed - climbVy * climbVy));
+      desiredVx = nx * horizSpeed;
+      desiredVy = climbVy;
+      desiredVz = nz * horizSpeed;
+      turnBlend = Math.min(1, dt * 3.2);
+    } else {
+      // Steep terminal dive directly onto target
+      const dy = params.target.y - params.pos.y;
+      const dist3d = Math.hypot(dx, dy, dz) || 1;
+      const termSpeed = params.cruiseSpeed * 1.15;
+      desiredVx = (dx / dist3d) * termSpeed;
+      desiredVy = (dy / dist3d) * termSpeed;
+      desiredVz = (dz / dist3d) * termSpeed;
+      turnBlend = Math.min(1, dt * 6.5);
+    }
+  }
+
+  const vx = params.vel.x + (desiredVx - params.vel.x) * turnBlend;
+  const vy = params.vel.y + (desiredVy - params.vel.y) * turnBlend;
+  const vz = params.vel.z + (desiredVz - params.vel.z) * turnBlend;
+
+  return {
+    pos: {
+      x: params.pos.x + vx * dt,
+      y: params.pos.y + vy * dt,
+      z: params.pos.z + vz * dt,
+    },
+    vel: { x: vx, y: vy, z: vz },
+    climbingClear: params.elapsedFlight < 1.35 || vy > 0,
   };
 }

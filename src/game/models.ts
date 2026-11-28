@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   ALLIED_MLRS_STATIONS,
+  CITY_AIR_DEFENSE_ENABLED,
   CITY_BUILDING_SPECS,
   IRAQ_BORDER_PERIMETER,
   IRAQ_BORDER_WALL_OBSTACLES,
@@ -580,7 +582,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   cloudLayer.wrapS = THREE.RepeatWrapping;
   cloudLayer.anisotropy = maxAnisotropy;
 
-  // 12. High-Resolution 1024px Architectural Curtain-Wall Glass + Mullion Facade & Emissive Windows
+  // 12. High-Resolution 1024px Architectural Curtain-Wall Glass + Concrete Spandrel Facade (No Checkerboard Contrast!)
   const fCanvas = document.createElement('canvas');
   fCanvas.width = 1024;
   fCanvas.height = 1024;
@@ -590,45 +592,46 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   feCanvas.height = 1024;
   const feCtx = feCanvas.getContext('2d')!;
 
-  fCtx.fillStyle = '#c4bfb6';
+  fCtx.fillStyle = '#4f5a66';
   fCtx.fillRect(0, 0, 1024, 1024);
   feCtx.fillStyle = '#000000';
   feCtx.fillRect(0, 0, 1024, 1024);
-  for (let i = 0; i < 9000; i++) {
-    const s = 172 + Math.floor(Math.random() * 42);
-    fCtx.fillStyle = `rgba(${s},${s - 4},${s - 9},0.28)`;
-    fCtx.fillRect(Math.random() * 1024, Math.random() * 1024, 4, 3);
-  }
-  const cols = 10;
+
+  const cols = 8;
   const rows = 14;
   const cw = 1024 / cols;
   const rh = 1024 / rows;
   for (let r = 0; r < rows; r++) {
+    // Architectural precast concrete floor spandrel band
+    fCtx.fillStyle = '#7b848e';
+    fCtx.fillRect(0, r * rh, 1024, 12);
+    fCtx.fillStyle = '#38414b';
+    fCtx.fillRect(0, r * rh + 12, 1024, 4);
+
     for (let c = 0; c < cols; c++) {
-      const wx = c * cw + 8;
-      const wy = r * rh + 8;
-      const ww = cw - 16;
-      const wh = rh - 18;
-      const shade = 20 + ((r * 7 + c * 13) % 24);
-      const grad = fCtx.createLinearGradient(wx, wy, wx + ww, wy + wh);
-      grad.addColorStop(0, `rgb(${shade + 12}, ${shade + 32}, ${shade + 56})`);
-      grad.addColorStop(0.55, `rgb(${shade}, ${shade + 18}, ${shade + 38})`);
-      grad.addColorStop(1, `rgb(${shade - 6}, ${shade + 8}, ${shade + 22})`);
+      const wx = c * cw + 6;
+      const wy = r * rh + 17;
+      const ww = cw - 12;
+      const wh = rh - 21;
+      const tint = (r * 5 + c * 9) % 10;
+      const grad = fCtx.createLinearGradient(wx, wy, wx, wy + wh);
+      grad.addColorStop(0, `rgb(${28 + tint}, ${44 + tint}, ${62 + tint})`);
+      grad.addColorStop(0.55, `rgb(${20 + tint}, ${34 + tint}, ${50 + tint})`);
+      grad.addColorStop(1, `rgb(${15 + tint}, ${26 + tint}, ${40 + tint})`);
       fCtx.fillStyle = grad;
       fCtx.fillRect(wx, wy, ww, wh);
-      // Specular sky reflection slash + mullion divider
-      fCtx.fillStyle = 'rgba(186, 224, 255, 0.28)';
-      fCtx.fillRect(wx + 3, wy + 3, ww * 0.42, wh - 6);
-      fCtx.fillStyle = 'rgba(42, 48, 56, 0.72)';
-      fCtx.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
-      fCtx.strokeStyle = 'rgba(34, 40, 48, 0.85)';
-      fCtx.lineWidth = 3;
-      fCtx.strokeRect(wx, wy, ww, wh);
 
-      if ((r * 11 + c * 5) % 4 !== 0) {
-        const warm = (r + c) % 3 === 0;
-        feCtx.fillStyle = warm ? '#fbbf24' : '#bae6fd';
-        feCtx.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
+      // Subtle vertical curtain-wall sheen & slim inner aluminum transom
+      fCtx.fillStyle = 'rgba(148, 194, 232, 0.14)';
+      fCtx.fillRect(wx + 3, wy + 2, ww * 0.34, wh - 4);
+      fCtx.fillStyle = '#313a44';
+      fCtx.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
+
+      // Restrained interior lighting for night mode (sparse realistic occupied offices)
+      if ((r * 13 + c * 7) % 5 === 0) {
+        const warm = (r + c) % 2 === 0;
+        feCtx.fillStyle = warm ? 'rgba(245, 198, 120, 0.72)' : 'rgba(147, 197, 253, 0.55)';
+        feCtx.fillRect(wx + 5, wy + 4, ww - 10, wh - 8);
       }
     }
   }
@@ -639,7 +642,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   cityFacadeTex.repeat.set(1, 2);
   cityFacadeTex.anisotropy = maxAnisotropy;
 
-  const cityFacadeNormal = createNormalMapFromCanvas(fCanvas, 2.8, 1, 2);
+  const cityFacadeNormal = createNormalMapFromCanvas(fCanvas, 2.2, 1, 2);
   const cityWindowEmissiveTex = new THREE.CanvasTexture(feCanvas);
   cityWindowEmissiveTex.colorSpace = THREE.SRGBColorSpace;
   cityWindowEmissiveTex.wrapS = THREE.RepeatWrapping;
@@ -1085,6 +1088,8 @@ export interface WorldDefenseBatteries {
   intelLiveMapCanvas: HTMLCanvasElement;
   intelLiveMapCtx: CanvasRenderingContext2D;
   intelLiveMapTex: THREE.CanvasTexture;
+  droneStandbyTex: THREE.CanvasTexture;
+  droneFeedMat: THREE.MeshStandardMaterial;
   hqDoors: {
     frontL: THREE.Group;
     frontR: THREE.Group;
@@ -1232,6 +1237,49 @@ function createDynamicIntelMapTexture(): {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return { canvas, ctx, tex };
+}
+
+function createDroneStandbyTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 288;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#041218';
+  ctx.fillRect(0, 0, 512, 288);
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.22)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= 512; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 288);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= 288; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#34d399';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(256, 144, 58, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(176, 144);
+  ctx.lineTo(222, 144);
+  ctx.moveTo(290, 144);
+  ctx.lineTo(336, 144);
+  ctx.moveTo(256, 68);
+  ctx.lineTo(256, 110);
+  ctx.moveTo(256, 178);
+  ctx.lineTo(256, 220);
+  ctx.stroke();
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(252, 140, 8, 8);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 function createCommanderCrestTexture(): THREE.CanvasTexture {
@@ -1557,6 +1605,48 @@ export function buildAirbaseWorld(
     addRoad(-148, rz, 544, 10.5);
   }
 
+  // City Concrete Curbs & Neighborhood Block Sidewalks along urban avenues
+  const sidewalkMat = new THREE.MeshStandardMaterial({
+    color: 0xc2b8a5,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const sidewalkBlocks: Array<[number, number, number, number]> = [
+    [29, 125, 42, 66],
+    [87, 211, 44, 74],
+    [-29, 211, 42, 74],
+    [29, 211, 42, 74],
+    [-87, 211, 44, 74],
+    [-155, 42, 48, 62],
+    [-235, 42, 72, 62],
+    [-325, 42, 72, 62],
+    [-325, -48, 72, 34],
+    [-325, -98, 72, 38],
+    [-235, 125, 72, 66],
+    [-325, 125, 72, 66],
+    [-155, 211, 48, 74],
+    [-325, 211, 72, 74],
+    [-59, 303, 104, 70],
+    [59, 303, 104, 70],
+    [-200, 303, 144, 70],
+    [-235, -220, 72, 54],
+    [-325, -220, 72, 54],
+    [-235, -300, 72, 54],
+  ];
+  const sidewalkPadInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.14, 1), sidewalkMat, sidewalkBlocks.length);
+  const swDummy = new THREE.Object3D();
+  sidewalkBlocks.forEach(([sx, sz, sw, sd], idx) => {
+    swDummy.position.set(sx, 0.06, sz);
+    swDummy.rotation.set(0, 0, 0);
+    swDummy.scale.set(sw, 1, sd);
+    swDummy.updateMatrix();
+    sidewalkPadInst.setMatrixAt(idx, swDummy.matrix);
+  });
+  sidewalkPadInst.instanceMatrix.needsUpdate = true;
+  sidewalkPadInst.computeBoundingSphere();
+  sidewalkPadInst.receiveShadow = true;
+  group.add(sidewalkPadInst);
+
   // 2b. VERY HIGH 14.5m IMPASSABLE IRAQ NATIONAL BORDER WALLS (الحدود الوطنية المرتفعة)
   {
     const borderConcreteMat = new THREE.MeshStandardMaterial({ color: 0xb7aa92, roughness: 0.88, metalness: 0.05 });
@@ -1640,7 +1730,7 @@ export function buildAirbaseWorld(
   roadDashInst.computeBoundingSphere();
   group.add(roadDashInst);
 
-  // 3. Realistic Architectural Skyscrapers (Curtain-Wall Glass + Concrete Facades + HVAC Rooftops + Street Lights)
+  // 3. Realistic Architectural Skyscrapers (Recessed Curtain-Wall Glass + Concrete Corner Piers + Cornice Setbacks + Rooftops)
   const citySpots = CITY_BUILDING_SPECS;
 
   const bldgGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -1648,66 +1738,110 @@ export function buildAirbaseWorld(
     color: 0xffffff,
     map: textures.cityFacadeTex,
     normalMap: textures.cityFacadeNormal,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     emissive: 0xffd28a,
     emissiveMap: textures.cityWindowEmissiveTex,
     emissiveIntensity: 0.0,
-    roughness: 0.24,
-    metalness: 0.62,
-    envMapIntensity: 1.55,
+    roughness: 0.28,
+    metalness: 0.45,
+    envMapIntensity: 1.35,
+  });
+  const towerConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    bumpMap: textures.armorBump,
+    bumpScale: 0.14,
+    roughness: 0.78,
+    metalness: 0.08,
   });
   const bldgInst = new THREE.InstancedMesh(bldgGeo, cityFacadeMat, citySpots.length);
   const crownTowerInst = new THREE.InstancedMesh(bldgGeo, cityFacadeMat, citySpots.length);
+  const pierInst = new THREE.InstancedMesh(bldgGeo, towerConcreteMat, citySpots.length * 2);
+  const beltInst = new THREE.InstancedMesh(bldgGeo, towerConcreteMat, citySpots.length * 2);
   const roofInst = new THREE.InstancedMesh(bldgGeo, darkSteelMat, citySpots.length * 2);
-  const plinthInst = new THREE.InstancedMesh(bldgGeo, concreteMat, citySpots.length);
+  const plinthInst = new THREE.InstancedMesh(bldgGeo, towerConcreteMat, citySpots.length);
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
 
   citySpots.forEach((b, idx) => {
     const mainH = b.h * 0.72;
     const crownH = b.h * 0.28;
-    // Ground concrete podium
-    dummy.position.set(b.x, 1.4, b.z);
+    // Ground limestone/concrete podium
+    dummy.position.set(b.x, 1.8, b.z);
     dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(b.w + 1.4, 2.8, b.d + 1.4);
+    dummy.scale.set(b.w + 1.6, 3.6, b.d + 1.6);
     dummy.updateMatrix();
     plinthInst.setMatrixAt(idx, dummy.matrix);
+    plinthInst.setColorAt(idx, colorTmp.setHex(b.tone));
 
+    // Recessed glass curtain-wall shaft
     dummy.position.set(b.x, mainH * 0.5, b.z);
-    dummy.scale.set(b.w, mainH, b.d);
+    dummy.scale.set(b.w * 0.94, mainH, b.d * 0.94);
     dummy.updateMatrix();
     bldgInst.setMatrixAt(idx, dummy.matrix);
     bldgInst.setColorAt(idx, colorTmp.setHex(b.tone));
 
+    // Crossed exterior concrete structural corner piers (gives real 3D mullions & recessed facade depth)
+    dummy.position.set(b.x, mainH * 0.5, b.z);
+    dummy.scale.set(b.w + 0.35, mainH, b.d * 0.68);
+    dummy.updateMatrix();
+    pierInst.setMatrixAt(idx * 2, dummy.matrix);
+    pierInst.setColorAt(idx * 2, colorTmp.setHex(b.tone));
+
+    dummy.position.set(b.x, mainH * 0.5, b.z);
+    dummy.scale.set(b.w * 0.68, mainH, b.d + 0.35);
+    dummy.updateMatrix();
+    pierInst.setMatrixAt(idx * 2 + 1, dummy.matrix);
+    pierInst.setColorAt(idx * 2 + 1, colorTmp.setHex(b.tone));
+
+    // Mid-tower & roofline architectural cornice ledges
+    dummy.position.set(b.x, mainH * 0.54, b.z);
+    dummy.scale.set(b.w + 0.7, 0.75, b.d + 0.7);
+    dummy.updateMatrix();
+    beltInst.setMatrixAt(idx * 2, dummy.matrix);
+    beltInst.setColorAt(idx * 2, colorTmp.setHex(b.tone));
+
+    dummy.position.set(b.x, mainH + 0.25, b.z);
+    dummy.scale.set(b.w + 0.85, 0.95, b.d + 0.85);
+    dummy.updateMatrix();
+    beltInst.setMatrixAt(idx * 2 + 1, dummy.matrix);
+    beltInst.setColorAt(idx * 2 + 1, colorTmp.setHex(b.tone));
+
     // Upper architectural setback tier
     dummy.position.set(b.x, mainH + crownH * 0.5, b.z);
-    dummy.scale.set(b.w * 0.74, crownH, b.d * 0.74);
+    dummy.scale.set(b.w * 0.72, crownH, b.d * 0.72);
     dummy.updateMatrix();
     crownTowerInst.setMatrixAt(idx, dummy.matrix);
     crownTowerInst.setColorAt(idx, colorTmp.setHex(b.tone));
 
-    // Rooftop HVAC Chiller Core + Communications Spire
-    dummy.position.set(b.x - 1.2, b.h + 0.9, b.z + 0.8);
-    dummy.scale.set(b.w * 0.32, 1.8, b.d * 0.32);
+    // Rooftop Mechanical Penthouse + Communications Spire
+    dummy.position.set(b.x - 1.1, b.h + 1.0, b.z + 0.7);
+    dummy.scale.set(b.w * 0.34, 2.0, b.d * 0.34);
     dummy.updateMatrix();
     roofInst.setMatrixAt(idx * 2, dummy.matrix);
 
-    dummy.position.set(b.x + 1.4, b.h + 2.4, b.z - 0.8);
-    dummy.scale.set(0.32, 4.8, 0.32);
+    dummy.position.set(b.x + 1.4, b.h + 2.6, b.z - 0.8);
+    dummy.scale.set(0.28, 5.2, 0.28);
     dummy.updateMatrix();
     roofInst.setMatrixAt(idx * 2 + 1, dummy.matrix);
   });
   plinthInst.instanceMatrix.needsUpdate = true;
+  if (plinthInst.instanceColor) plinthInst.instanceColor.needsUpdate = true;
   bldgInst.instanceMatrix.needsUpdate = true;
   if (bldgInst.instanceColor) bldgInst.instanceColor.needsUpdate = true;
+  pierInst.instanceMatrix.needsUpdate = true;
+  if (pierInst.instanceColor) pierInst.instanceColor.needsUpdate = true;
+  beltInst.instanceMatrix.needsUpdate = true;
+  if (beltInst.instanceColor) beltInst.instanceColor.needsUpdate = true;
   crownTowerInst.instanceMatrix.needsUpdate = true;
   if (crownTowerInst.instanceColor) crownTowerInst.instanceColor.needsUpdate = true;
   roofInst.instanceMatrix.needsUpdate = true;
   plinthInst.computeBoundingSphere();
   bldgInst.computeBoundingSphere();
+  pierInst.computeBoundingSphere();
+  beltInst.computeBoundingSphere();
   crownTowerInst.computeBoundingSphere();
   roofInst.computeBoundingSphere();
-  group.add(plinthInst, bldgInst, crownTowerInst, roofInst);
+  group.add(plinthInst, bldgInst, pierInst, beltInst, crownTowerInst, roofInst);
   const citySketchfabLayers: THREE.InstancedMesh[] = [];
   if (sketchfabRegistry && citySpots.length > 0) {
     const csTarget = SKETCHFAB_MODELS.city_skyscraper.targetSize;
@@ -1730,72 +1864,252 @@ export function buildAirbaseWorld(
         citySketchfabLayers.push(inst);
       }
       bldgInst.visible = false;
+      pierInst.visible = false;
+      beltInst.visible = false;
       crownTowerInst.visible = false;
       roofInst.visible = false;
     });
   }
 
-  // 3b. Batched Realistic Residential Neighborhood Houses (Walls, Roofs, Lit Windows)
+  // 3b. Batched Realistic Residential Villas & Townhouses (4 Distinct Architectural Styles, Real Framed Doors, Multi-Facade Windows, Balconies & Rooftop Details)
   const houseMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     bumpMap: textures.armorBump,
     bumpScale: 0.16,
-    roughness: 0.82,
-    metalness: 0.05,
+    roughness: 0.84,
+    metalness: 0.04,
   });
   const houseRoofMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.78,
-    metalness: 0.08,
+    metalness: 0.06,
   });
-  const houseWallInst = new THREE.InstancedMesh(bldgGeo, houseMat, RESIDENTIAL_HOUSE_SPECS.length);
-  const houseRoofInst = new THREE.InstancedMesh(bldgGeo, houseRoofMat, RESIDENTIAL_HOUSE_SPECS.length);
-  const houseWinInst = new THREE.InstancedMesh(bldgGeo, cityNightMat, RESIDENTIAL_HOUSE_SPECS.length);
-  const houseMatrices: THREE.Matrix4[] = [];
-  const dhTarget = SKETCHFAB_MODELS.desert_house.targetSize;
+  const houseWindowMat = new THREE.MeshStandardMaterial({
+    color: 0x0f1f30,
+    roughness: 0.12,
+    metalness: 0.78,
+  });
+  const houseDoorMat = new THREE.MeshStandardMaterial({
+    color: 0x3f2416,
+    roughness: 0.56,
+    metalness: 0.16,
+  });
+  const houseTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xf1ece1,
+    roughness: 0.72,
+    metalness: 0.06,
+  });
+  const houseCount = RESIDENTIAL_HOUSE_SPECS.length;
+  const houseWallInst = new THREE.InstancedMesh(bldgGeo, houseMat, houseCount);
+  const houseUpperInst = new THREE.InstancedMesh(bldgGeo, houseMat, houseCount);
+  const houseRoofInst = new THREE.InstancedMesh(bldgGeo, houseRoofMat, houseCount);
+  const housePorchInst = new THREE.InstancedMesh(bldgGeo, houseRoofMat, houseCount);
+  const houseDoorInst = new THREE.InstancedMesh(bldgGeo, houseDoorMat, houseCount);
+  const houseDoorFrameInst = new THREE.InstancedMesh(bldgGeo, houseTrimMat, houseCount);
+  const houseBalconyInst = new THREE.InstancedMesh(bldgGeo, houseTrimMat, houseCount);
+  const houseAcInst = new THREE.InstancedMesh(bldgGeo, houseTrimMat, houseCount);
+  const houseWinInst = new THREE.InstancedMesh(bldgGeo, houseWindowMat, houseCount * 8);
+
+  const localPivot = new THREE.Object3D();
+  const localChild = new THREE.Object3D();
+  localPivot.add(localChild);
+  const setHousePart = (
+    inst: THREE.InstancedMesh,
+    index: number,
+    hx: number,
+    hz: number,
+    yaw: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    colorHex?: number,
+  ) => {
+    localPivot.position.set(hx, 0, hz);
+    localPivot.rotation.set(0, yaw, 0);
+    localChild.position.set(lx, ly, lz);
+    localChild.rotation.set(0, 0, 0);
+    localChild.scale.set(sx, sy, sz);
+    localPivot.updateMatrixWorld(true);
+    inst.setMatrixAt(index, localChild.matrixWorld);
+    if (colorHex !== undefined) {
+      inst.setColorAt(index, colorTmp.setHex(colorHex));
+    }
+  };
+
   RESIDENTIAL_HOUSE_SPECS.forEach((h, idx) => {
-    dummy.position.set(h.x, h.h * 0.5, h.z);
-    dummy.rotation.set(0, (idx % 4) * 0.04, 0);
-    dummy.scale.set(h.w, h.h, h.d);
-    dummy.updateMatrix();
-    houseWallInst.setMatrixAt(idx, dummy.matrix);
-    houseWallInst.setColorAt(idx, colorTmp.setHex(h.tone));
+    const yaw = h.yawQuarter * Math.PI * 0.5;
+    const style = h.style;
+    const baseY = 0.13; // sits neatly atop city sidewalk pads
 
-    dummy.position.set(h.x, 0, h.z);
-    dummy.scale.set(h.w / dhTarget[0], h.h / dhTarget[1], h.d / dhTarget[2]);
-    dummy.updateMatrix();
-    houseMatrices.push(dummy.matrix.clone());
+    // Main villa ground/multi-story body
+    setHousePart(houseWallInst, idx, h.x, h.z, yaw, 0, baseY + h.h * 0.5, 0, h.w, h.h, h.d, h.tone);
 
-    dummy.position.set(h.x, h.h + 0.35, h.z);
-    dummy.scale.set(h.w + 0.65, 0.7, h.d + 0.65);
-    dummy.updateMatrix();
-    houseRoofInst.setMatrixAt(idx, dummy.matrix);
-    houseRoofInst.setColorAt(idx, colorTmp.setHex(h.roofTone));
-
-    dummy.position.set(h.x, h.h * 0.56, h.z);
-    dummy.scale.set(h.w + 0.14, h.h * 0.24, h.d + 0.14);
-    dummy.updateMatrix();
-    houseWinInst.setMatrixAt(idx, dummy.matrix);
-  });
-  houseWallInst.instanceMatrix.needsUpdate = true;
-  if (houseWallInst.instanceColor) houseWallInst.instanceColor.needsUpdate = true;
-  houseRoofInst.instanceMatrix.needsUpdate = true;
-  if (houseRoofInst.instanceColor) houseRoofInst.instanceColor.needsUpdate = true;
-  houseWinInst.instanceMatrix.needsUpdate = true;
-  houseWallInst.computeBoundingSphere();
-  houseRoofInst.computeBoundingSphere();
-  houseWinInst.computeBoundingSphere();
-  group.add(houseWallInst, houseRoofInst, houseWinInst);
-  if (sketchfabRegistry) {
-    void upgradeInstancedWithSketchfab(
-      sketchfabRegistry,
-      'desert_house',
-      group,
-      houseMatrices,
-      [houseWallInst, houseRoofInst, houseWinInst],
-      2,
+    // Distinct upper architectural volume per style
+    const upperH = style === 1 ? 2.4 : style === 3 ? 2.1 : 1.65;
+    const upperW = style === 2 ? h.w * 0.68 : style === 3 ? h.w * 0.58 : h.w * 0.48;
+    const upperD = style === 2 ? h.d * 0.62 : style === 3 ? h.d * 0.56 : h.d * 0.46;
+    const upperX = style === 0 ? -h.w * 0.16 : style === 3 ? h.w * 0.14 : 0;
+    const upperZ = style === 1 ? 0 : -h.d * 0.15;
+    setHousePart(
+      houseUpperInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      upperX,
+      baseY + h.h + upperH * 0.5,
+      upperZ,
+      upperW,
+      upperH,
+      upperD,
+      h.tone,
     );
+
+    // Terraced roof parapet ledge
+    setHousePart(
+      houseRoofInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      0,
+      baseY + h.h + 0.24,
+      0,
+      h.w + 0.55,
+      0.46,
+      h.d + 0.55,
+      h.roofTone,
+    );
+
+    // Front entrance portico canopy
+    const porchW = style === 2 ? h.w * 0.52 : h.w * 0.36;
+    setHousePart(
+      housePorchInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      0,
+      baseY + 2.55,
+      h.d * 0.5 + 0.62,
+      porchW,
+      0.28,
+      1.35,
+      h.roofTone,
+    );
+
+    // Real Framed Entrance Door on Front Facade
+    setHousePart(
+      houseDoorFrameInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      0,
+      baseY + 1.22,
+      h.d * 0.5 + 0.05,
+      1.78,
+      2.44,
+      0.18,
+    );
+    setHousePart(
+      houseDoorInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      0,
+      baseY + 1.18,
+      h.d * 0.5 + 0.08,
+      1.42,
+      2.28,
+      0.16,
+    );
+
+    // Balcony / Architectural Cornice Slab (prominent on style 1 & 3, subtle sill on others)
+    const balcY = style === 1 ? baseY + h.h * 0.55 : baseY + h.h - 0.12;
+    const balcW = style === 1 || style === 3 ? h.w * 0.55 : h.w * 0.3;
+    const balcD = style === 1 || style === 3 ? 1.15 : 0.45;
+    setHousePart(
+      houseBalconyInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      0,
+      balcY,
+      h.d * 0.5 + balcD * 0.45,
+      balcW,
+      0.24,
+      balcD,
+    );
+
+    // Rooftop HVAC / Solar Water Tank unit
+    setHousePart(
+      houseAcInst,
+      idx,
+      h.x,
+      h.z,
+      yaw,
+      h.w * 0.22,
+      baseY + h.h + 0.72,
+      h.d * 0.18,
+      1.05,
+      0.74,
+      0.88,
+    );
+
+    // 8 Multi-Facade Recessed Dark Windows (2 front flanking door, 2 back, 2 left, 2 right)
+    const winBase = idx * 8;
+    const winY = style === 1 ? baseY + h.h * 0.72 : baseY + h.h * 0.56;
+    const wxOff = h.w * 0.3;
+    const wzFace = h.d * 0.5 + 0.06;
+    const wxFace = h.w * 0.5 + 0.06;
+    const wzOff = h.d * 0.26;
+    // Front Left & Front Right (flanking door)
+    setHousePart(houseWinInst, winBase + 0, h.x, h.z, yaw, -wxOff, winY, wzFace, 1.35, 1.32, 0.14);
+    setHousePart(houseWinInst, winBase + 1, h.x, h.z, yaw, wxOff, winY, wzFace, 1.35, 1.32, 0.14);
+    // Back Left & Back Right
+    setHousePart(houseWinInst, winBase + 2, h.x, h.z, yaw, -wxOff, winY, -wzFace, 1.35, 1.32, 0.14);
+    setHousePart(houseWinInst, winBase + 3, h.x, h.z, yaw, wxOff, winY, -wzFace, 1.35, 1.32, 0.14);
+    // Left Side Windows
+    setHousePart(houseWinInst, winBase + 4, h.x, h.z, yaw, -wxFace, winY, -wzOff, 0.14, 1.32, 1.25);
+    setHousePart(houseWinInst, winBase + 5, h.x, h.z, yaw, -wxFace, winY, wzOff, 0.14, 1.32, 1.25);
+    // Right Side Windows
+    setHousePart(houseWinInst, winBase + 6, h.x, h.z, yaw, wxFace, winY, -wzOff, 0.14, 1.32, 1.25);
+    setHousePart(houseWinInst, winBase + 7, h.x, h.z, yaw, wxFace, winY, wzOff, 0.14, 1.32, 1.25);
+  });
+  for (const inst of [
+    houseWallInst,
+    houseUpperInst,
+    houseRoofInst,
+    housePorchInst,
+    houseDoorInst,
+    houseDoorFrameInst,
+    houseBalconyInst,
+    houseAcInst,
+    houseWinInst,
+  ]) {
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.computeBoundingSphere();
   }
+  houseWallInst.castShadow = false;
+  houseWallInst.receiveShadow = true;
+  group.add(
+    houseWallInst,
+    houseUpperInst,
+    houseRoofInst,
+    housePorchInst,
+    houseDoorInst,
+    houseDoorFrameInst,
+    houseBalconyInst,
+    houseAcInst,
+    houseWinInst,
+  );
 
   // 3c. Batched Grand Mosques (Prayer Hall, Turquoise/Gold Dome, Minaret & Crescent Spire)
   const mosqueWallMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd1, roughness: 0.64, metalness: 0.08 });
@@ -2126,7 +2440,7 @@ export function buildAirbaseWorld(
     roughness: 0.18,
   });
 
-  // Live Interactive Map Texture shared between Central 3D Map Table & Main Intel Wall Display
+  // Live Interactive Map Texture shared between Central 3D Map Table & Right Intel Wall Display
   const { canvas: intelLiveMapCanvas, ctx: intelLiveMapCtx, tex: intelLiveMapTex } =
     createDynamicIntelMapTexture();
   const liveMapMat = new THREE.MeshStandardMaterial({
@@ -2135,6 +2449,17 @@ export function buildAirbaseWorld(
     emissive: 0x0ea5e9,
     emissiveMap: intelLiveMapTex,
     emissiveIntensity: 0.72,
+    roughness: 0.18,
+  });
+
+  // Live Drone Reconnaissance Feed Texture & Screen Material (updated dynamically from airborne UAV WebGLRenderTarget)
+  const droneStandbyTex = createDroneStandbyTexture();
+  const droneFeedMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: droneStandbyTex,
+    emissive: 0xffffff,
+    emissiveMap: droneStandbyTex,
+    emissiveIntensity: 0.78,
     roughness: 0.18,
   });
 
@@ -2151,12 +2476,51 @@ export function buildAirbaseWorld(
   intelCrestFace.rotation.y = Math.PI;
   embassyGroup.add(intelCrestFace);
 
-  // Twin Live Tactical Screens flanking the central HQ doorway on partition wall (z = 25.66)
-  for (const sx of [-7.6, 7.6]) {
-    const mainSideScr = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 3.1), liveMapMat);
-    mainSideScr.position.set(sx, 3.05, 25.66);
+  // Dual Main Partition Wall Displays: Left = Live Drone Camera Feed, Right = Live Tactical Situation Map
+  for (const [sx, mat] of [
+    [-7.6, droneFeedMat],
+    [7.6, liveMapMat],
+  ] as Array<[number, THREE.MeshStandardMaterial]>) {
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(8.52, 3.42, 0.16), darkSteelMat);
+    bezel.position.set(sx, 3.05, 25.72);
+    embassyGroup.add(bezel);
+    const mainSideScr = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 3.1), mat);
+    mainSideScr.position.set(sx, 3.05, 25.62);
     mainSideScr.rotation.y = Math.PI;
     embassyGroup.add(mainSideScr);
+  }
+
+  // Intelligence Wing Architectural Ceiling Baffles & Tactical Cyan Perimeter Floor Trim
+  const cyanLedMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+  const greenLedMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  for (const tz of [14.2, 18.8, 23.4]) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(25.6, 0.26, 0.42), darkSteelMat);
+    beam.position.set(0, 5.76, tz);
+    embassyGroup.add(beam);
+    const lightStrip = new THREE.Mesh(new THREE.BoxGeometry(18.0, 0.06, 0.14), cyanLedMat);
+    lightStrip.position.set(0, 5.62, tz);
+    embassyGroup.add(lightStrip);
+  }
+  for (const fx of [-12.6, 12.6]) {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 13.4), cyanLedMat);
+    trim.position.set(fx, 0.26, 18.9);
+    embassyGroup.add(trim);
+  }
+
+  // Encrypted Server & Signal Intercept Racks along East & West Intel Wing Walls
+  for (const side of [-1, 1]) {
+    for (const rz of [14.0, 16.2, 21.4, 23.6]) {
+      const rx = side * 12.45;
+      const rack = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.75, 1.35), darkSteelMat);
+      rack.position.set(rx, 1.5, rz);
+      embassyGroup.add(rack);
+      const ledA = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.9, 0.12), cyanLedMat);
+      ledA.position.set(rx - side * 0.49, 1.55, rz - 0.35);
+      embassyGroup.add(ledA);
+      const ledB = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.4, 0.12), greenLedMat);
+      ledB.position.set(rx - side * 0.49, 1.45, rz + 0.35);
+      embassyGroup.add(ledB);
+    }
   }
 
   // Side Wall Intel Screens (x = ±13.12)
@@ -2195,7 +2559,7 @@ export function buildAirbaseWorld(
   }
   embassyGroup.add(mapTableGroup);
 
-  // Computer Consoles (حاسبات) & Animated Intelligence Operators in Left & Right Clusters (clear center aisle!)
+  // Computer Consoles (حاسبات), UAV Drone Control Desks & Animated Intelligence Operators (clear center aisle!)
   const intelOperators: IntelOperatorRig[] = [];
   const opUniformMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.72 });
   const opSkinMat = new THREE.MeshStandardMaterial({ color: 0xd9a78b, roughness: 0.8 });
@@ -2207,17 +2571,24 @@ export function buildAirbaseWorld(
     [9.2, 21.8],
     [-9.2, 16.4],
     [9.2, 16.4],
+    [-4.2, 14.4],
+    [4.2, 14.4],
   ]) {
     const desk = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.82, 1.1), darkSteelMat);
     desk.position.set(ox, 0.54, oz + 0.95);
     embassyGroup.add(desk);
 
     const pcMonitor = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.62, 0.08), intelScreenMat);
-    pcMonitor.position.set(ox, 1.3, oz + 1.15);
+    pcMonitor.position.set(ox - 0.32, 1.3, oz + 1.15);
     embassyGroup.add(pcMonitor);
 
+    const pcSubMonitor = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.52, 0.08), droneFeedMat);
+    pcSubMonitor.position.set(ox + 0.62, 1.26, oz + 1.12);
+    pcSubMonitor.rotation.y = -0.18;
+    embassyGroup.add(pcSubMonitor);
+
     const pcTower = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.52, 0.48), darkSteelMat);
-    pcTower.position.set(ox + 0.92, 1.22, oz + 0.95);
+    pcTower.position.set(ox + 0.98, 1.22, oz + 0.95);
     embassyGroup.add(pcTower);
 
     const chair = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.95, 0.58), darkSteelMat);
@@ -2771,11 +3142,15 @@ export function buildAirbaseWorld(
     eIntFlag.position.set(0, 4.2, -4.7);
     eg.add(eIntFlag);
 
-    for (const wy of [6.4]) {
-      const winBand = new THREE.Mesh(new THREE.BoxGeometry(16.2, 1.35, 11.2), cityNightMat);
-      winBand.position.y = wy;
-      eg.add(winBand);
+    // Discrete Architectural Embassy Windows & Upper Stone Cornice
+    for (const wx of [-4.6, 4.6]) {
+      const embWin = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 11.15), glassMat);
+      embWin.position.set(wx, 5.2, 0);
+      eg.add(embWin);
     }
+    const embCornice = new THREE.Mesh(new THREE.BoxGeometry(16.4, 0.5, 11.4), concreteMat);
+    embCornice.position.y = 7.6;
+    eg.add(embCornice);
 
     // Perimeter Concrete Blast Wall (24m x 18m) with Open Walkable South Entry Gate (x = -4..+4 at z = +9)
     for (const fx of [-8.0, 8.0]) {
@@ -3342,11 +3717,19 @@ export function buildAirbaseWorld(
   }
   group.add(radarTower);
 
-  // A. US Patriot Battery (Clear Open West Strategic Pad)
   const patriotMuzzles: THREE.Object3D[] = [];
   const patriotRack = new THREE.Group();
   const patriotElevPivot = new THREE.Group();
-  {
+  const thaadMuzzles: THREE.Object3D[] = [];
+  const s400Muzzles: THREE.Object3D[] = [];
+  let s400RadarRotator = new THREE.Group();
+  const hq9Muzzles: THREE.Object3D[] = [];
+  const hqSamMuzzles: THREE.Object3D[] = [];
+  const hqSamRigs: THREE.Group[] = [];
+  const ciwsTurrets: WorldDefenseBatteries['ciwsTurrets'] = [];
+
+  if (CITY_AIR_DEFENSE_ENABLED) {
+    // A. US Patriot Battery
     const patriotGroup = new THREE.Group();
     patriotGroup.position.set(...STRATEGIC_SAM_POSITIONS.patriot);
     patriotGroup.rotation.y = -0.3;
@@ -3377,11 +3760,8 @@ export function buildAirbaseWorld(
       });
     }
     group.add(patriotGroup);
-  }
 
-  // B. US THAAD Battery (Far-Left Strategic Defense Pad)
-  const thaadMuzzles: THREE.Object3D[] = [];
-  {
+    // B. US THAAD Battery
     const thaad = build8x8MilitaryTruckBase(darkSteelMat, usTanMat, tireMat, glassMat, 11.2);
     thaad.position.set(...STRATEGIC_SAM_POSITIONS.thaad);
     thaad.rotation.y = -0.22;
@@ -3406,12 +3786,8 @@ export function buildAirbaseWorld(
       });
     }
     group.add(thaad);
-  }
 
-  // C. Russian S-400 Vertical TEL (East Outer Strategic Pad)
-  const s400Muzzles: THREE.Object3D[] = [];
-  let s400RadarRotator = new THREE.Group();
-  {
+    // C. Russian S-400 Vertical TEL
     const s400 = build8x8MilitaryTruckBase(darkSteelMat, ruOliveMat, tireMat, glassMat, 12.0);
     s400.position.set(...STRATEGIC_SAM_POSITIONS.s400);
     s400.rotation.y = 0.22;
@@ -3445,11 +3821,8 @@ export function buildAirbaseWorld(
     s400RadarRotator.add(dish);
     mast.add(s400RadarRotator);
     group.add(mast);
-  }
 
-  // D. Chinese HQ-9 Vertical TEL (East Base Strategic Pad)
-  const hq9Muzzles: THREE.Object3D[] = [];
-  {
+    // D. Chinese HQ-9 Vertical TEL
     const hq9 = build8x8MilitaryTruckBase(darkSteelMat, cnOliveMat, tireMat, glassMat, 11.6);
     hq9.position.set(...STRATEGIC_SAM_POSITIONS.hq9);
     hq9.rotation.y = 0.3;
@@ -3476,95 +3849,92 @@ export function buildAirbaseWorld(
       });
     }
     group.add(hq9);
-  }
 
-  // D2. DEDICATED HQ & INTELLIGENCE SKY-SHIELD SAM BATTERIES flanking Our HQ Complex
-  const hqSamMuzzles: THREE.Object3D[] = [];
-  const hqSamRigs: THREE.Group[] = [];
-  for (const [hx, hy, hz] of STRATEGIC_SAM_POSITIONS.hqAirDefense) {
-    const samBase = new THREE.Group();
-    samBase.position.set(hx, hy, hz);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.6, 4.6), concreteMat);
-    pad.position.y = 0.3;
-    samBase.add(pad);
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.45, 2.2, 10), darkSteelMat);
-    pedestal.position.y = 1.65;
-    samBase.add(pedestal);
-    const quadPod = new THREE.Group();
-    quadPod.position.y = 2.85;
-    const podMuzzles: THREE.Object3D[] = [];
-    for (const [tx, tz] of [
-      [-0.65, -0.65],
-      [0.65, -0.65],
-      [-0.65, 0.65],
-      [0.65, 0.65],
-    ]) {
-      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 5.2, 10), cnOliveMat);
-      tube.position.set(tx, 2.6, tz);
-      quadPod.add(tube);
+    // D2. HQ SAMs
+    for (const [hx, hy, hz] of STRATEGIC_SAM_POSITIONS.hqAirDefense) {
+      const samBase = new THREE.Group();
+      samBase.position.set(hx, hy, hz);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.6, 4.6), concreteMat);
+      pad.position.y = 0.3;
+      samBase.add(pad);
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.45, 2.2, 10), darkSteelMat);
+      pedestal.position.y = 1.65;
+      samBase.add(pedestal);
+      const quadPod = new THREE.Group();
+      quadPod.position.y = 2.85;
+      const podMuzzles: THREE.Object3D[] = [];
+      for (const [tx, tz] of [
+        [-0.65, -0.65],
+        [0.65, -0.65],
+        [-0.65, 0.65],
+        [0.65, 0.65],
+      ]) {
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 5.2, 10), cnOliveMat);
+        tube.position.set(tx, 2.6, tz);
+        quadPod.add(tube);
+        const muzzle = new THREE.Object3D();
+        muzzle.position.set(tx, 5.3, tz);
+        quadPod.add(muzzle);
+        hqSamMuzzles.push(muzzle);
+        podMuzzles.push(muzzle);
+      }
+      samBase.add(quadPod);
+      if (sketchfabRegistry) {
+        void sketchfabRegistry.attachToGroup('sam_hq9', samBase, {
+          preserveChildren: [pad, ...podMuzzles],
+          extraScale: 0.65,
+        });
+      }
+      group.add(samBase);
+      hqSamRigs.push(quadPod);
+    }
+
+    // E. CIWS Turrets
+    for (const [cx, cz] of STRATEGIC_SAM_POSITIONS.ciws.map(([x, , z]) => [x, z] as [number, number])) {
+      const base = new THREE.Group();
+      base.position.set(cx, 0.04, cz);
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.6, 2.4, 12), concreteMat);
+      pedestal.position.y = 1.2;
+      base.add(pedestal);
+
+      const yawGroup = new THREE.Group();
+      yawGroup.position.y = 2.38;
+      const domeBody = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.72, 1.55, 12), whiteDomeMat);
+      domeBody.position.y = 0.78;
+      yawGroup.add(domeBody);
+      const domeCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.66, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        whiteDomeMat,
+      );
+      domeCap.position.y = 1.55;
+      yawGroup.add(domeCap);
+
+      const pitchGroup = new THREE.Group();
+      pitchGroup.position.set(0, 0.82, -0.5);
+      const barrelCluster = new THREE.Group();
+      barrelCluster.position.set(0, 0, -0.5);
+      for (let b = 0; b < 6; b++) {
+        const ang = (b / 6) * Math.PI * 2;
+        const br = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 6), darkSteelMat);
+        br.rotation.x = Math.PI / 2;
+        br.position.set(Math.cos(ang) * 0.12, Math.sin(ang) * 0.12, -1.05);
+        barrelCluster.add(br);
+      }
+      pitchGroup.add(barrelCluster);
       const muzzle = new THREE.Object3D();
-      muzzle.position.set(tx, 5.3, tz);
-      quadPod.add(muzzle);
-      hqSamMuzzles.push(muzzle);
-      podMuzzles.push(muzzle);
+      muzzle.position.set(0, 0, -2.2);
+      pitchGroup.add(muzzle);
+      yawGroup.add(pitchGroup);
+      if (sketchfabRegistry) {
+        void sketchfabRegistry.attachToGroup('sam_ciws', yawGroup, {
+          preserveChildren: [muzzle],
+          yOffset: -0.4,
+        });
+      }
+      base.add(yawGroup);
+      group.add(base);
+      ciwsTurrets.push({ yawGroup, pitchGroup, barrelCluster, muzzle });
     }
-    samBase.add(quadPod);
-    if (sketchfabRegistry) {
-      void sketchfabRegistry.attachToGroup('sam_hq9', samBase, {
-        preserveChildren: [pad, ...podMuzzles],
-        extraScale: 0.65,
-      });
-    }
-    group.add(samBase);
-    hqSamRigs.push(quadPod);
-  }
-
-  // E. TWO Phalanx CIWS Perimeter Turrets
-  const ciwsTurrets: WorldDefenseBatteries['ciwsTurrets'] = [];
-  for (const [cx, cz] of STRATEGIC_SAM_POSITIONS.ciws.map(([x, , z]) => [x, z] as [number, number])) {
-    const base = new THREE.Group();
-    base.position.set(cx, 0.04, cz);
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.6, 2.4, 12), concreteMat);
-    pedestal.position.y = 1.2;
-    base.add(pedestal);
-
-    const yawGroup = new THREE.Group();
-    yawGroup.position.y = 2.38;
-    const domeBody = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.72, 1.55, 12), whiteDomeMat);
-    domeBody.position.y = 0.78;
-    yawGroup.add(domeBody);
-    const domeCap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.66, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
-      whiteDomeMat,
-    );
-    domeCap.position.y = 1.55;
-    yawGroup.add(domeCap);
-
-    const pitchGroup = new THREE.Group();
-    pitchGroup.position.set(0, 0.82, -0.5);
-    const barrelCluster = new THREE.Group();
-    barrelCluster.position.set(0, 0, -0.5);
-    for (let b = 0; b < 6; b++) {
-      const ang = (b / 6) * Math.PI * 2;
-      const br = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 6), darkSteelMat);
-      br.rotation.x = Math.PI / 2;
-      br.position.set(Math.cos(ang) * 0.12, Math.sin(ang) * 0.12, -1.05);
-      barrelCluster.add(br);
-    }
-    pitchGroup.add(barrelCluster);
-    const muzzle = new THREE.Object3D();
-    muzzle.position.set(0, 0, -2.2);
-    pitchGroup.add(muzzle);
-    yawGroup.add(pitchGroup);
-    if (sketchfabRegistry) {
-      void sketchfabRegistry.attachToGroup('sam_ciws', yawGroup, {
-        preserveChildren: [muzzle],
-        yOffset: -0.4,
-      });
-    }
-    base.add(yawGroup);
-    group.add(base);
-    ciwsTurrets.push({ yawGroup, pitchGroup, barrelCluster, muzzle });
   }
 
   // 7. AIRBASE RUNWAY & PARKED FLYABLE JETS (Stealth Jet + Russian Fighter)
@@ -3836,6 +4206,8 @@ export function buildAirbaseWorld(
     intelLiveMapCanvas,
     intelLiveMapCtx,
     intelLiveMapTex,
+    droneStandbyTex,
+    droneFeedMat,
     hqDoors: {
       frontL: frontDoorL,
       frontR: frontDoorR,
@@ -3972,11 +4344,11 @@ export function buildMlrsLauncherRig(
 }
 
 let _sharedSoldierAssets: {
-  legGeo: THREE.BoxGeometry;
+  legGeo: THREE.BufferGeometry;
   bootGeo: THREE.BoxGeometry;
-  chestGeo: THREE.BoxGeometry;
+  chestGeo: THREE.BufferGeometry;
   plateGeo: THREE.BoxGeometry;
-  armGeo: THREE.BoxGeometry;
+  armGeo: THREE.BufferGeometry;
   headGeo: THREE.SphereGeometry;
   helmetGeo: THREE.SphereGeometry;
   beretGeo: THREE.CylinderGeometry;
@@ -4024,21 +4396,36 @@ function getSharedSoldierAssets(iraqiFlagTex?: THREE.Texture, blackFlagTex?: THR
     }
     return _sharedSoldierAssets;
   }
-  const legGeo = new THREE.BoxGeometry(0.16, 0.74, 0.18);
+  const legGeo = new THREE.CylinderGeometry(0.075, 0.068, 0.74, 8);
   legGeo.translate(0, -0.37, 0);
   const flagBannerGeo = new THREE.PlaneGeometry(0.84, 0.46, 4, 1);
   flagBannerGeo.translate(0.42, 0, 0);
-  _sharedSoldierAssets = {
+  const soldierChestGeo = new THREE.CylinderGeometry(0.22, 0.18, 0.56, 10);
+  soldierChestGeo.scale(1.05, 1.0, 0.65);
+  const rifleMerged = mergeGeometries([
+    new THREE.BoxGeometry(0.065, 0.12, 0.42).translate(0, 0, 0.12),
+    new THREE.BoxGeometry(0.055, 0.14, 0.24).translate(0, -0.04, 0.42),
+    new THREE.CylinderGeometry(0.02, 0.024, 0.55, 6).rotateX(Math.PI / 2).translate(0, 0.02, -0.34),
+    new THREE.BoxGeometry(0.045, 0.16, 0.08).rotateX(0.25).translate(0, -0.11, -0.05),
+    new THREE.CylinderGeometry(0.022, 0.022, 0.16, 6).rotateX(Math.PI / 2).translate(0, 0.085, 0.06),
+  ])!;
+  const sniperMerged = mergeGeometries([
+    new THREE.BoxGeometry(0.07, 0.13, 0.52).translate(0, 0, 0.14),
+    new THREE.BoxGeometry(0.055, 0.15, 0.28).translate(0, -0.04, 0.48),
+    new THREE.CylinderGeometry(0.018, 0.024, 0.92, 6).rotateX(Math.PI / 2).translate(0, 0.02, -0.54),
+    new THREE.CylinderGeometry(0.028, 0.028, 0.26, 6).rotateX(Math.PI / 2).translate(0, 0.095, 0.04),
+  ])!;
+  const created = {
     legGeo,
-    bootGeo: new THREE.BoxGeometry(0.17, 0.16, 0.24),
-    chestGeo: new THREE.BoxGeometry(0.42, 0.56, 0.24),
+    bootGeo: new THREE.BoxGeometry(0.16, 0.16, 0.25),
+    chestGeo: soldierChestGeo,
     plateGeo: new THREE.BoxGeometry(0.36, 0.4, 0.28),
-    armGeo: new THREE.BoxGeometry(0.11, 0.12, 0.44),
-    headGeo: new THREE.SphereGeometry(0.145, 8, 6),
-    helmetGeo: new THREE.SphereGeometry(0.17, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    beretGeo: new THREE.CylinderGeometry(0.17, 0.15, 0.1, 8),
-    rifleGeo: new THREE.CylinderGeometry(0.026, 0.036, 0.92, 6).rotateX(Math.PI / 2),
-    sniperGeo: new THREE.CylinderGeometry(0.026, 0.036, 1.4, 6).rotateX(Math.PI / 2),
+    armGeo: new THREE.CylinderGeometry(0.055, 0.048, 0.44, 8).rotateX(Math.PI / 2),
+    headGeo: new THREE.SphereGeometry(0.148, 12, 10),
+    helmetGeo: new THREE.SphereGeometry(0.172, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    beretGeo: new THREE.CylinderGeometry(0.17, 0.15, 0.1, 10),
+    rifleGeo: rifleMerged,
+    sniperGeo: sniperMerged,
     shoulderPatchGeo: new THREE.BoxGeometry(0.022, 0.1, 0.14),
     chestPatchGeo: new THREE.PlaneGeometry(0.18, 0.1),
     helmetPatchGeo: new THREE.PlaneGeometry(0.11, 0.065),
@@ -4056,7 +4443,7 @@ function getSharedSoldierAssets(iraqiFlagTex?: THREE.Texture, blackFlagTex?: THR
     enemyVestMat: new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.78, metalness: 0.16 }),
     sleeperVestMat: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.68, metalness: 0.28 }),
     gearMat: new THREE.MeshStandardMaterial({ color: 0x1c2128, roughness: 0.34, metalness: 0.76 }),
-    skinMat: new THREE.MeshStandardMaterial({ color: 0xcfa184, roughness: 0.85 }),
+    skinMat: new THREE.MeshStandardMaterial({ color: 0xcfa184, roughness: 0.78 }),
     allyHelmetMat: new THREE.MeshStandardMaterial({ color: 0x36422e, roughness: 0.68 }),
     ctuHelmetMat: new THREE.MeshStandardMaterial({ color: 0x0e1116, roughness: 0.54, metalness: 0.2 }),
     guardBeretMat: new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.56 }),
@@ -4090,8 +4477,13 @@ function getSharedSoldierAssets(iraqiFlagTex?: THREE.Texture, blackFlagTex?: THR
       side: THREE.DoubleSide,
     }),
   };
-  return _sharedSoldierAssets;
+  _sharedSoldierAssets = created;
+  return created;
 }
+
+const _soldierEyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25 });
+const _soldierPupilMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.2 });
+const _soldierBrowHairMat = new THREE.MeshStandardMaterial({ color: 0x1f1916, roughness: 0.85 });
 
 /**
  * High-Performance Shared-Geometry Soldier Rig supporting Iraqi Army, PMF (الحشد), CTU (مكافحة الإرهاب),
@@ -4183,6 +4575,14 @@ export function buildSoldierUnitRig(
   plate.position.y = 0.04;
   torso.add(plate);
 
+  // Tactical backpack & ammo belt pouches
+  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.36, 0.14), vestMat);
+  pack.position.set(0, 0.06, 0.19);
+  torso.add(pack);
+  const waistBelt = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.29), assets.gearMat);
+  waistBelt.position.set(0, -0.22, 0);
+  torso.add(waistBelt);
+
   for (const ax of [-0.24, 0.24]) {
     const arm = new THREE.Mesh(assets.armGeo, bodyMat);
     arm.position.set(ax * 0.9, 0.08, -0.2);
@@ -4199,17 +4599,46 @@ export function buildSoldierUnitRig(
   chestFlag.rotation.y = Math.PI;
   torso.add(chestFlag);
 
+  // Detailed 3D Head & Facial Features (Jaw, Nose Bridge, Eyes, Eyebrows, Ears & Mustache/Mouth)
   const head = new THREE.Mesh(assets.headGeo, assets.skinMat);
   head.position.set(0, 0.41, 0);
+  head.scale.set(0.92, 1.08, 0.96);
   torso.add(head);
+
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.065, 0.05), assets.skinMat);
+  nose.position.set(0, 0.405, -0.145);
+  torso.add(nose);
+
+  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.018, 0.02), _soldierBrowHairMat);
+  mouth.position.set(0, 0.34, -0.13);
+  torso.add(mouth);
+
+  for (const ex of [-0.048, 0.048]) {
+    const eyeW = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.022, 0.02), _soldierEyeWhiteMat);
+    eyeW.position.set(ex, 0.432, -0.132);
+    torso.add(eyeW);
+    const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 0.022), _soldierPupilMat);
+    pupil.position.set(ex, 0.432, -0.135);
+    torso.add(pupil);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.014, 0.022), _soldierBrowHairMat);
+    brow.position.set(ex, 0.456, -0.134);
+    torso.add(brow);
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.05, 0.036), assets.skinMat);
+    ear.position.set(ex * 2.85, 0.41, 0.01);
+    torso.add(ear);
+  }
 
   const useBeret = isSleeper || isGuard || isCommander;
   const headgear = new THREE.Mesh(useBeret ? assets.beretGeo : assets.helmetGeo, helmetMat);
-  headgear.position.set(useBeret ? 0.03 : 0, useBeret ? 0.54 : 0.43, 0.01);
+  headgear.position.set(useBeret ? 0.03 : 0, useBeret ? 0.54 : 0.435, 0.01);
   if (useBeret) headgear.rotation.z = -0.18;
   torso.add(headgear);
 
   if (!useBeret) {
+    const nvgMount = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.05, 0.04), assets.gearMat);
+    nvgMount.position.set(0, 0.51, -0.155);
+    torso.add(nvgMount);
+
     const helmetFlag = new THREE.Mesh(assets.helmetPatchGeo, factionFlagMat);
     helmetFlag.position.set(0.168, 0.49, 0.01);
     helmetFlag.rotation.y = Math.PI / 2;
@@ -4287,7 +4716,7 @@ export interface InstancedSoldierBatch {
 
 /**
  * 60-FPS Instanced Battalion Renderer supporting Iraqi Army, PMF, CTU (Black Tactical),
- * Presidential Guard, and ISIS Soldiers with crouching behind cover barriers.
+ * Presidential Guard, and ISIS Soldiers with human-proportioned merged geometry.
  */
 export function createInstancedSoldierBatch(
   maxAllies: number,
@@ -4298,12 +4727,23 @@ export function createInstancedSoldierBatch(
   const assets = getSharedSoldierAssets(textures.iraqiFlagTex, textures.blackFlagTex);
   const group = new THREE.Group();
 
-  const bodyGeo = new THREE.BoxGeometry(0.46, 1.28, 0.3);
-  bodyGeo.translate(0, 0.72, 0);
-  const helmGeo = new THREE.SphereGeometry(0.175, 7, 5);
-  helmGeo.translate(0, 1.49, 0);
-  const gunGeo = new THREE.CylinderGeometry(0.03, 0.04, 0.92, 5).rotateX(Math.PI / 2);
-  gunGeo.translate(0.14, 1.12, -0.45);
+  // Human-proportioned merged silhouette (legs, boots, chest, shoulders, arms & head — 0 extra draw calls!)
+  const bodyGeo = mergeGeometries([
+    new THREE.CylinderGeometry(0.075, 0.068, 0.72, 7).translate(-0.11, 0.36, 0),
+    new THREE.CylinderGeometry(0.075, 0.068, 0.72, 7).translate(0.11, 0.36, 0),
+    new THREE.CylinderGeometry(0.22, 0.17, 0.62, 8).scale(1.05, 1.0, 0.68).translate(0, 1.03, 0),
+    new THREE.BoxGeometry(0.11, 0.11, 0.42).translate(-0.22, 1.12, -0.18),
+    new THREE.BoxGeometry(0.11, 0.11, 0.42).translate(0.22, 1.12, -0.18),
+    new THREE.SphereGeometry(0.145, 8, 6).translate(0, 1.47, 0),
+  ])!;
+  const helmGeo = mergeGeometries([
+    new THREE.SphereGeometry(0.172, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.62).translate(0, 1.49, 0.01),
+    new THREE.BoxGeometry(0.26, 0.34, 0.12).translate(0, 1.08, 0.18),
+  ])!;
+  const gunGeo = mergeGeometries([
+    new THREE.BoxGeometry(0.065, 0.12, 0.44).translate(0.14, 1.12, -0.25),
+    new THREE.CylinderGeometry(0.022, 0.028, 0.62, 6).rotateX(Math.PI / 2).translate(0.14, 1.14, -0.68),
+  ])!;
   const emblemGeo = new THREE.BoxGeometry(0.24, 0.16, 0.34);
   emblemGeo.translate(0, 1.18, 0);
   const bannerGeo = new THREE.PlaneGeometry(0.84, 0.46);
@@ -5142,43 +5582,80 @@ export function buildHumveeUnitRig(
     map: camoTex ?? null,
     normalMap: armorNorm ?? null,
     normalScale: new THREE.Vector2(0.45, 0.45),
-    roughness: 0.58,
+    roughness: 0.56,
     metalness: 0.28,
   });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.4, metalness: 0.78 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x102233, roughness: 0.08, metalness: 0.92 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x17191d, roughness: 0.88, metalness: 0.08 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x0b1724, roughness: 0.08, metalness: 0.92 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.88, metalness: 0.08 });
+  const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+  const taillightMat = new THREE.MeshBasicMaterial({ color: 0xdc2626 });
 
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.72, 4.7), hullMat);
-  chassis.position.y = 0.85;
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.66, 4.75), hullMat);
+  chassis.position.y = 0.82;
   chassis.castShadow = true;
   group.add(chassis);
   bodyMeshes.push(chassis);
 
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.88, 2.35), hullMat);
-  cabin.position.set(0, 1.56, 0.15);
+  // Sculpted armored cabin + angled roof cap + B-pillar dividers
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.84, 2.35), hullMat);
+  cabin.position.set(0, 1.54, 0.15);
   cabin.castShadow = true;
   group.add(cabin);
   bodyMeshes.push(cabin);
 
-  const slantBack = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.7, 1.5), hullMat);
-  slantBack.position.set(0, 1.42, 1.6);
-  slantBack.rotation.x = 0.38;
+  const slantBack = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.72, 1.55), hullMat);
+  slantBack.position.set(0, 1.4, 1.62);
+  slantBack.rotation.x = 0.42;
   group.add(slantBack);
   bodyMeshes.push(slantBack);
 
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.46, 1.45), hullMat);
-  hood.position.set(0, 1.32, -1.65);
+  // Tapered sloped hood + raised intake louver + armored slatted grille + front bull-bar
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.42, 1.5), hullMat);
+  hood.position.set(0, 1.28, -1.65);
+  hood.rotation.x = -0.08;
   group.add(hood);
   bodyMeshes.push(hood);
 
-  const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.55), glassMat);
-  windshield.position.set(0, 1.68, -1.04);
-  windshield.rotation.y = Math.PI;
-  group.add(windshield);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.34, 0.12), darkMat);
+  grille.position.set(0, 1.06, -2.38);
+  group.add(grille);
 
-  const tireGeo = new THREE.CylinderGeometry(0.48, 0.48, 0.36, 12).rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.4, 8).rotateZ(Math.PI / 2);
+  const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.24, 0.28), darkMat);
+  frontBumper.position.set(0, 0.68, -2.44);
+  group.add(frontBumper);
+
+  for (const hx of [-0.82, 0.82]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.08), headlightMat);
+    hl.position.set(hx, 1.04, -2.4);
+    group.add(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.08), taillightMat);
+    tl.position.set(hx, 1.02, 2.4);
+    group.add(tl);
+    // Side ballistic mirrors & flared wheel-arch fenders
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.1), darkMat);
+    mirror.position.set(hx > 0 ? 1.16 : -1.16, 1.55, -0.82);
+    group.add(mirror);
+    for (const fz of [-1.45, 1.45]) {
+      const fender = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 1.15), darkMat);
+      fender.position.set(hx > 0 ? 1.18 : -1.18, 0.98, fz);
+      group.add(fender);
+    }
+  }
+
+  // Split armored windshield + side windows
+  for (const wx of [-0.46, 0.46]) {
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.52, 0.08), glassMat);
+    ws.position.set(wx, 1.66, -1.03);
+    ws.rotation.x = -0.18;
+    group.add(ws);
+  }
+  const sideWin = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.44, 1.95), glassMat);
+  sideWin.position.set(0, 1.64, 0.15);
+  group.add(sideWin);
+
+  const tireGeo = new THREE.CylinderGeometry(0.48, 0.48, 0.36, 14).rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.4, 10).rotateZ(Math.PI / 2);
   for (const wz of [-1.45, 1.45]) {
     for (const wx of [-1.2, 1.2]) {
       const wheel = new THREE.Mesh(tireGeo, tireMat);
@@ -5191,9 +5668,9 @@ export function buildHumveeUnitRig(
     }
   }
 
-  // Roof Turret Shield + .50 Cal Heavy Machine Gun
+  // Roof Turret Shield + .50 Cal Heavy Machine Gun + Ammo Box
   const turret = new THREE.Group();
-  turret.position.set(0, 2.04, 0.05);
+  turret.position.set(0, 1.98, 0.05);
   const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.65, 0.24, 12), darkMat);
   turret.add(ring);
   const gunShield = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.68, 0.14), hullMat);
@@ -5202,6 +5679,9 @@ export function buildHumveeUnitRig(
   const mgBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.8), darkMat);
   mgBody.position.set(0, 0.44, -0.4);
   turret.add(mgBody);
+  const ammoBox = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.32), hullMat);
+  ammoBox.position.set(-0.22, 0.42, -0.36);
+  turret.add(ammoBox);
   const mgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.042, 1.45, 8).rotateX(Math.PI / 2), darkMat);
   mgBarrel.position.set(0, 0.44, -1.25);
   turret.add(mgBarrel);

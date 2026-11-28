@@ -49,6 +49,7 @@ import {
   CARRIER_OPERATIONS,
   CITY_BUILDING_SPECS,
   CONVOY_ESCORT_STAGING,
+  DEFAULT_PARADE_CUSTOM_CONFIG,
   DEFAULT_TANK_ORDER,
   DESERT_TUNNEL_MAX_RANGE,
   DESERT_TUNNEL_SPECS,
@@ -79,25 +80,33 @@ import {
   WEAPON_ORDER,
   WORLD_OBSTACLES,
   WORLD_PLAYABLE_BOUNDS,
+  PARADE_PLAZA,
   advanceSeekerLock,
   applyBaseDamage,
   applyEmbassyAttack,
   applyInfraDamage,
   checkElectricFenceCollision,
   computeBalancedSoldierShot,
+  computeBallisticMissileStep,
   computeCarrierApproachStep,
+  computeIntelDroneOrbitPose,
   computeNationGarrisonSpec,
   computeNukeSplashDamage,
   computeObstacleAwareStep,
   computeOrganizedSquadSlot,
+  computeParadeStagingPose,
+  computeParadeUnitPose,
+  computeParadeVehiclePose,
   computeRadarDetection,
   computeReinforcementCount,
   computeSamFlightStep,
   computeWarWaveConfig,
+  consumeBallisticQuota,
   createInitialEmbassies,
   createInitialInfrastructure,
   createInitialSecretSites,
   createInitialUpgrades,
+  cycleParadeProgram,
   findNearestCoverBarrier,
   getEnvironmentTacticalModifiers,
   getForeignPalaceApproachPoint,
@@ -116,7 +125,10 @@ import {
   isNearForeignPalaceChair,
   isNearHqDesk,
   isNearIntelConsole,
+  isNearParadeStand,
+  isPointNearParadeGate,
   isWithinDesertTunnelRange,
+  normalizeBallisticCount,
   normalizeReserveSelection,
   purchaseUpgrade,
   resolveCircleObstacleCollision,
@@ -145,6 +157,8 @@ import type {
   LockedTargetInfo,
   NationId,
   NationStatus,
+  ParadeCustomConfig,
+  ParadeMode,
   PlayerJetType,
   RadarBlip,
   ReserveDeploySelection,
@@ -196,6 +210,9 @@ interface ActiveProjectile {
   fromEnemy: boolean;
   isMissile: boolean;
   isHypersonic: boolean;
+  isBallistic: boolean;
+  ballisticTimer: number;
+  climbingClear: boolean;
   isAirDefenseSam: boolean;
   samClimbTimer: number;
   position: THREE.Vector3;
@@ -413,7 +430,7 @@ interface NationWallRuntime {
   destroyed: boolean;
 }
 
-const PROJECTILE_POOL_SIZE = 104;
+const PROJECTILE_POOL_SIZE = 112;
 const BEST_SCORE_STORAGE_KEY = 'sky_aegis_skylock_best_v5';
 
 export class SkyDefenseEngine {
@@ -432,6 +449,7 @@ export class SkyDefenseEngine {
   private bloomPass: UnrealBloomPass | null = null;
   private fx!: TacticalFxSystem;
   private isSoftwareGl = false;
+  private isMobilePerf = false;
   private resizeObserver: ResizeObserver | null = null;
 
   private frameId = 0;
@@ -518,6 +536,11 @@ export class SkyDefenseEngine {
   private thunderTimer = 4.0;
   private ewJamTimer = 0;
   private hqSeated = false;
+  private paradeSeated = false;
+  private paradeMode: ParadeMode = 'infantry_march';
+  private paradeActive = false;
+  private paradeCustomConfig: ParadeCustomConfig = { ...DEFAULT_PARADE_CUSTOM_CONFIG };
+  private paradeTime = 0;
   private listeningActive = false;
   private truceTimer = 0;
   private truceCooldown = 0;
@@ -539,7 +562,27 @@ export class SkyDefenseEngine {
   private nukeTargetPoint = new THREE.Vector3(0, 0, -148);
   private activeNuclearIcbm: ActiveNuclearIcbm | null = null;
   private sleeperCooldown = 0;
-  private tunnelAutoTimer = 0;
+  private ballisticLaunchCount = 3;
+  private ballisticSalvoRemaining = 0;
+  private intelDrones: Array<{
+    id: number;
+    position: THREE.Vector3;
+    yaw: number;
+    targetPos: THREE.Vector3;
+    life: number;
+    mesh: THREE.Group;
+    rotors: THREE.Object3D[];
+  }> = [];
+  private intelDroneMonitorOpen = false;
+  private selectedIntelDroneIdx = 0;
+  private nextIntelDroneId = 1;
+  private droneFeedRT!: THREE.WebGLRenderTarget;
+  private droneFeedCam!: THREE.PerspectiveCamera;
+  private droneMonitorCanvas: HTMLCanvasElement | null = null;
+  private dronePixelBuffer = new Uint8Array(256 * 144 * 4);
+  private droneFeedImageData: ImageData | null = null;
+  private droneFeedTimer = 0;
+  private droneMatUsingLive = false;
   private trainingSpawnTimer = 6.0;
   private embassyTurretTimer = 1.6;
   private carrierLandingStage: 'approach' | 'glideslope' = 'approach';
@@ -717,14 +760,16 @@ export class SkyDefenseEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.72;
+    const width = Math.max(320, this.container.clientWidth || 1280);
+    const height = Math.max(180, this.container.clientHeight || 720);
+    this.isMobilePerf =
+      Math.min(width, height) <= 600 ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobilePerf ? 1.35 : 2),
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-    const width = Math.max(320, this.container.clientWidth || 1280);
-    const height = Math.max(180, this.container.clientHeight || 720);
     this.renderer.setSize(width, height);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -751,6 +796,12 @@ export class SkyDefenseEngine {
     this.camera.position.copy(this.camPos);
     this.scene.add(this.camera);
 
+    this.droneFeedRT = new THREE.WebGLRenderTarget(256, 144, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    this.droneFeedCam = new THREE.PerspectiveCamera(58, 256 / 144, 0.6, 2400);
+
     this.fpRig = buildFirstPersonRig(this.sketchfabRegistry);
     this.fpRig.group.position.set(0.26, -0.2, -0.52);
     this.camera.add(this.fpRig.group);
@@ -762,7 +813,7 @@ export class SkyDefenseEngine {
     this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.85);
     this.sunLight.position.set(60, 80, 48);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    const shadowSize = this.isSoftwareGl ? 1024 : 2048;
+    const shadowSize = this.isSoftwareGl || this.isMobilePerf ? 1024 : 2048;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 1;
     this.sunLight.shadow.camera.far = 230;
@@ -798,8 +849,9 @@ export class SkyDefenseEngine {
 
     for (let i = 0; i < PROJECTILE_POOL_SIZE; i++) {
       const isTracer = i < 46;
-      const isHypersonic = i >= 72 && i < 78;
-      const isEnemyMissile = i >= 78;
+      const isBallisticSlot = i >= 104;
+      const isHypersonic = (i >= 72 && i < 78) || isBallisticSlot;
+      const isEnemyMissile = i >= 78 && i < 104;
       const mesh = isTracer
         ? (() => {
             const g = new THREE.Group();
@@ -819,6 +871,9 @@ export class SkyDefenseEngine {
         fromEnemy: false,
         isMissile: !isTracer,
         isHypersonic,
+        isBallistic: false,
+        ballisticTimer: 0,
+        climbingClear: false,
         isAirDefenseSam: false,
         samClimbTimer: 0,
         position: new THREE.Vector3(),
@@ -837,7 +892,7 @@ export class SkyDefenseEngine {
       });
     }
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.isMobilePerf) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
@@ -1025,7 +1080,7 @@ export class SkyDefenseEngine {
   private initAlliedForces(): void {
     this.clearGroundForces();
 
-    // 1. 18 Frontline Guard & Special Operations Soldiers (Iraq Army, PMF, CTU Black, Presidential Guard) — ZERO commanders in city!
+    // 1. Strictly 5 Organized City Guards stationed at Presidential Palace Gate & Boulevard Checkpoints
     for (const spec of FRONTLINE_SOLDIER_SLOTS) {
       this.spawnGroundSoldier(
         'ally',
@@ -1090,16 +1145,16 @@ export class SkyDefenseEngine {
         addReserveAt(-232 + col * 3.1, 482 + row * 3.0);
       }
     }
-    // Company D (Central Training Ground West): 18 cols x 6 rows = 108
+    // Company D (Central Training Ground West - behind Parade Stand): 18 cols x 6 rows = 108
     for (let row = 0; row < 6 && spawnedReserve < reserveCountTarget; row++) {
       for (let col = 0; col < 18 && spawnedReserve < reserveCountTarget; col++) {
-        addReserveAt(-340 + col * 3.2, 626 + row * 3.0);
+        addReserveAt(-340 + col * 3.2, 610 + row * 3.0);
       }
     }
-    // Company E (Central Training Ground East): 18 cols x 6 rows = 108
+    // Company E (Central Training Ground East - behind Parade Stand): 18 cols x 6 rows = 108
     for (let row = 0; row < 6 && spawnedReserve < reserveCountTarget; row++) {
       for (let col = 0; col < 18 && spawnedReserve < reserveCountTarget; col++) {
-        addReserveAt(-140 + col * 3.2, 626 + row * 3.0);
+        addReserveAt(-140 + col * 3.2, 610 + row * 3.0);
       }
     }
     // Company F (South Airbase Assembly Reserve): 18 cols x 4 rows = 72
@@ -1533,6 +1588,11 @@ export class SkyDefenseEngine {
           this.toggleConvoyMode();
         } else if (
           this.combatMode === 'ground' &&
+          (this.paradeSeated || isNearParadeStand(this.playerPos.x, this.playerPos.z))
+        ) {
+          this.toggleParadeSeat();
+        } else if (
+          this.combatMode === 'ground' &&
           (this.foreignSeatedNation !== null ||
             isNearForeignPalaceChair(this.playerPos.x, this.playerPos.z) !== null)
         ) {
@@ -1750,6 +1810,15 @@ export class SkyDefenseEngine {
     this.thermalActive = false;
     this.ewJamTimer = 0;
     this.hqSeated = false;
+    this.paradeSeated = false;
+    this.paradeMode = 'infantry_march';
+    this.paradeActive = false;
+    this.paradeCustomConfig = { ...DEFAULT_PARADE_CUSTOM_CONFIG };
+    this.paradeTime = 0;
+    this.ballisticSalvoRemaining = 0;
+    this.clearIntelDrones();
+    this.intelDroneMonitorOpen = false;
+    this.selectedIntelDroneIdx = 0;
     this.listeningActive = false;
     this.truceTimer = 0;
     this.truceCooldown = 0;
@@ -1864,8 +1933,16 @@ export class SkyDefenseEngine {
     this.weaponHolstered = false;
     this.reservesMobilized = false;
     this.directReserveOrder = false;
-    this.tunnelAutoTimer = 0;
+    this.ballisticSalvoRemaining = 0;
+    this.clearIntelDrones();
+    this.intelDroneMonitorOpen = false;
+    this.selectedIntelDroneIdx = 0;
     this.hqSeated = false;
+    this.paradeSeated = false;
+    this.paradeMode = 'infantry_march';
+    this.paradeActive = false;
+    this.paradeCustomConfig = { ...DEFAULT_PARADE_CUSTOM_CONFIG };
+    this.paradeTime = 0;
     this.listeningActive = false;
     this.truceTimer = 0;
     this.truceCooldown = 0;
@@ -2223,12 +2300,23 @@ export class SkyDefenseEngine {
 
   private resolveDesertTunnelTarget(): THREE.Vector3 {
     const warNation = this.nations.find((n) => n.atWar);
+    if (warNation) {
+      return new THREE.Vector3(...getNationSpec(warNation.id).palacePos);
+    }
     const revealedSecret = this.secretSites.find((s) => s.revealed && !s.destroyed);
-    return warNation
-      ? new THREE.Vector3(...getNationSpec(warNation.id).palacePos)
-      : revealedSecret
-      ? new THREE.Vector3(...revealedSecret.position)
-      : this.resolveJointStrikeTarget();
+    if (revealedSecret) {
+      return new THREE.Vector3(...revealedSecret.position);
+    }
+    const enemyTank = this.tanks.find((t) => t.faction === 'enemy' && t.alive);
+    if (enemyTank) return enemyTank.position.clone();
+    const activeEnemy = this.enemies.find((e) => !e.crashing);
+    if (activeEnemy) return activeEnemy.position.clone();
+    const anySecret = this.secretSites.find((s) => !s.destroyed);
+    if (anySecret) {
+      return new THREE.Vector3(...anySecret.position);
+    }
+    // Deep desert hostile range well beyond our city & embassies
+    return new THREE.Vector3(-168, 4, -850);
   }
 
   private fireBallisticMissileFromTunnel(
@@ -2239,53 +2327,68 @@ export class SkyDefenseEngine {
     if (!isWithinDesertTunnelRange(targetPoint.x, targetPoint.z, DESERT_TUNNEL_SPECS[index].position)) {
       return false;
     }
-    const p = this.acquireProjectile(true, false, true);
+    const p = this.acquireProjectile(true, false, true, false, true);
     if (!p) return false;
     const origin = new THREE.Vector3();
     silo.muzzle.getWorldPosition(origin);
     if (origin.y < 3.5) {
-      origin.copy(silo.worldPos).add(new THREE.Vector3(0, 12.5, 0));
+      origin.copy(silo.worldPos).add(new THREE.Vector3(0, 14.5, 0));
     }
-    const impact = targetPoint.clone().add(new THREE.Vector3((index - 1) * 10, 2, (index - 1) * 6));
+    const impact = targetPoint.clone().add(new THREE.Vector3((index - 1) * 12, 2, (index - 1) * 8));
     p.active = true;
     p.fromEnemy = false;
     p.isMissile = true;
+    p.isHypersonic = true;
+    p.isBallistic = true;
+    p.ballisticTimer = 0;
+    p.climbingClear = true;
     p.position.copy(origin);
-    p.velocity.set((impact.x - origin.x) * 0.22, 88 + index * 6, (impact.z - origin.z) * 0.22);
+    p.velocity.set(0, 112 + index * 8, 0);
     p.targetSpeed = 248;
     p.damage = 440;
     p.blastRadius = 24;
     p.homing = true;
-    p.coldTimer = 0.32;
+    p.coldTimer = 0;
     p.turnRate = 5.4;
     p.targetEnemyId = null;
     p.targetWorldPos = impact;
-    p.life = 12.0;
+    p.life = 28.0;
     p.smokeTimer = 0;
     p.mesh.position.copy(origin);
+    p.mesh.scale.set(2.2, 2.2, 3.0);
     p.mesh.lookAt(_vecC.copy(origin).add(p.velocity));
     p.mesh.visible = true;
+    // Hide the static missile inside the silo carriage the moment the real rocket blasts off!
+    silo.missileMesh.visible = false;
     this.fx.spawnLaunchPlume(origin, true);
     this.fx.spawnSmokePuff(
-      _vecB.set(silo.worldPos.x, 1.5, silo.worldPos.z),
+      _vecB.set(silo.worldPos.x, 1.8, silo.worldPos.z),
       0xd6d3d1,
+      3.0,
+      6.4,
+      1.8,
+      0.85,
       2.6,
-      5.2,
-      1.6,
-      0.8,
-      2.2,
-      0.9,
+      1.1,
     );
     return true;
   }
 
-  public launchDesertTunnelStrike(): void {
+  public setBallisticLaunchCount(count: number): void {
+    this.ballisticLaunchCount = normalizeBallisticCount(count);
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public launchDesertTunnelStrike(countOverride?: number): void {
     if (this.screenState !== 'playing') return;
     this.audio.unlock(true);
-    this.tunnelAutoTimer = 75;
+    const salvo = normalizeBallisticCount(countOverride ?? this.ballisticLaunchCount);
+    this.ballisticSalvoRemaining = salvo;
     const tunnels = this.batteries.extensions.desertTunnels;
     this.audio.playTunnelDoorsOpen();
-    for (let i = 0; i < tunnels.length; i++) {
+    const activeSilos = Math.min(tunnels.length, salvo);
+    for (let i = 0; i < activeSilos; i++) {
       const silo = tunnels[i];
       if (silo.phase === 'retracted' || silo.phase === 'reloading') {
         silo.phase = 'doors_opening';
@@ -2504,6 +2607,7 @@ export class SkyDefenseEngine {
     if (!this.hqSeated) {
       if (!isNearHqDesk(this.playerPos.x, this.playerPos.z)) return;
       this.hqSeated = true;
+      this.paradeSeated = false;
       this.foreignSeatedNation = null;
       this.fireHeld = false;
       this.playerFootY = 0.04;
@@ -2519,6 +2623,121 @@ export class SkyDefenseEngine {
     }
     this.audio.playUiClick();
     this.syncFirstPersonWeaponModel();
+    this.emitHud();
+  }
+
+  public goToParadeStand(): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    if (this.combatMode !== 'ground') {
+      this.returnToGroundDefense();
+    }
+    this.hqSeated = false;
+    this.foreignSeatedNation = null;
+    this.paradeSeated = false;
+    this.fireHeld = false;
+    this.weaponHolstered = true;
+    this.playerFootY = PARADE_PLAZA.standHeight;
+    this.playerVelY = 0;
+    this.isGrounded = true;
+    this.playerPos.set(
+      PARADE_PLAZA.standWalkPos[0],
+      PARADE_PLAZA.standHeight + 1.72,
+      PARADE_PLAZA.standWalkPos[2],
+    );
+    // Face South (+Z) directly across the Grand Parade Avenue without starting the parade automatically
+    this.aimYaw = this.targetYaw = Math.PI;
+    this.aimPitch = this.targetPitch = -0.025;
+    this.syncFirstPersonWeaponModel();
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public toggleParadeSeat(): void {
+    if (this.screenState !== 'playing' || this.combatMode !== 'ground') return;
+    this.audio.unlock(true);
+    if (!this.paradeSeated) {
+      if (!isNearParadeStand(this.playerPos.x, this.playerPos.z)) {
+        this.goToParadeStand();
+      }
+      this.paradeSeated = true;
+      this.hqSeated = false;
+      this.foreignSeatedNation = null;
+      this.fireHeld = false;
+      this.weaponHolstered = true;
+      this.playerFootY = PARADE_PLAZA.standHeight;
+      this.playerVelY = 0;
+      this.isGrounded = true;
+      this.playerPos.set(
+        PARADE_PLAZA.seatPos[0],
+        PARADE_PLAZA.standHeight + 1.62,
+        PARADE_PLAZA.seatPos[2],
+      );
+      this.aimYaw = this.targetYaw = Math.PI;
+      this.aimPitch = this.targetPitch = -0.015;
+    } else {
+      this.paradeSeated = false;
+      this.playerFootY = PARADE_PLAZA.standHeight;
+      this.playerPos.set(
+        PARADE_PLAZA.standWalkPos[0],
+        PARADE_PLAZA.standHeight + 1.72,
+        PARADE_PLAZA.standWalkPos[2],
+      );
+    }
+    this.audio.playUiClick();
+    this.syncFirstPersonWeaponModel();
+    this.emitHud();
+  }
+
+  public startParade(): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.paradeActive = true;
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public stopParade(): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.paradeActive = false;
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public toggleParadeActive(): void {
+    if (this.paradeActive) {
+      this.stopParade();
+    } else {
+      this.startParade();
+    }
+  }
+
+  public setParadeCustomConfig(partial: Partial<ParadeCustomConfig>): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.paradeCustomConfig = {
+      ...this.paradeCustomConfig,
+      ...partial,
+      formationRows: Math.max(3, Math.min(6, Math.round(partial.formationRows ?? this.paradeCustomConfig.formationRows))),
+    };
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public setParadeMode(mode: ParadeMode): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.paradeMode = mode;
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public cycleParadeMode(dir: 1 | -1 = 1): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.paradeMode = cycleParadeProgram(this.paradeMode, dir);
+    this.audio.playUiClick();
     this.emitHud();
   }
 
@@ -2585,6 +2804,223 @@ export class SkyDefenseEngine {
       this.updateBestScore();
     }
     this.emitHud();
+  }
+
+  public attachDroneMonitorCanvas(canvas: HTMLCanvasElement | null): void {
+    this.droneMonitorCanvas = canvas;
+    this.droneFeedImageData = null;
+  }
+
+  public toggleIntelDroneMonitor(force?: boolean): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.intelDroneMonitorOpen = force !== undefined ? force : !this.intelDroneMonitorOpen;
+    this.droneFeedTimer = 0;
+    this.audio.playUiClick();
+    this.emitHud();
+  }
+
+  public cycleIntelDroneFeed(dir: 1 | -1 = 1): void {
+    if (this.intelDrones.length === 0) return;
+    const len = this.intelDrones.length;
+    this.selectedIntelDroneIdx = (this.selectedIntelDroneIdx + dir + len) % len;
+    this.droneFeedTimer = 0;
+    this.audio.playUiClick();
+  }
+
+  private clearIntelDrones(): void {
+    for (const d of this.intelDrones) {
+      this.scene.remove(d.mesh);
+    }
+    this.intelDrones = [];
+    if (this.batteries && this.droneMatUsingLive) {
+      this.batteries.droneFeedMat.map = this.batteries.droneStandbyTex;
+      this.batteries.droneFeedMat.emissiveMap = this.batteries.droneStandbyTex;
+      this.batteries.droneFeedMat.needsUpdate = true;
+      this.droneMatUsingLive = false;
+    }
+  }
+
+  public launchIntelDrones(): void {
+    if (this.screenState !== 'playing') return;
+    this.audio.unlock(true);
+    this.clearIntelDrones();
+
+    const targets: THREE.Vector3[] = [];
+    for (const s of this.secretSites) {
+      if (!s.destroyed) {
+        targets.push(new THREE.Vector3(s.position[0], 4, s.position[2]));
+      }
+    }
+    for (const n of this.nations) {
+      if (targets.length >= 3) break;
+      if (n.atWar) {
+        const spec = getNationSpec(n.id);
+        targets.push(new THREE.Vector3(spec.palacePos[0], 4, spec.palacePos[2]));
+      }
+    }
+    for (const emb of EMBASSY_SPECS) {
+      if (targets.length >= 3) break;
+      targets.push(new THREE.Vector3(emb.position[0], 4, emb.position[2]));
+    }
+    while (targets.length < 3) {
+      targets.push(new THREE.Vector3(0, 4, -140));
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const visual = buildEnemyModel('drone', this.sketchfabRegistry);
+      visual.group.scale.setScalar(0.9);
+      for (const m of visual.bodyMeshes) {
+        const mat = m.material as THREE.MeshStandardMaterial;
+        mat.color.setHex(0x38bdf8);
+        mat.emissive.setHex(0x0369a1);
+        mat.emissiveIntensity = 0.28;
+      }
+      const tgt = targets[i];
+      const pose = computeIntelDroneOrbitPose({
+        index: i,
+        total: 3,
+        elapsedTime: this.elapsedTime,
+        targetX: tgt.x,
+        targetZ: tgt.z,
+      });
+      const pos = new THREE.Vector3(pose.x, pose.y, pose.z);
+      visual.group.position.copy(pos);
+      visual.group.rotation.y = pose.yaw;
+      this.scene.add(visual.group);
+      this.intelDrones.push({
+        id: this.nextIntelDroneId++,
+        position: pos,
+        yaw: pose.yaw,
+        targetPos: tgt,
+        life: 65,
+        mesh: visual.group,
+        rotors: visual.rotors,
+      });
+    }
+
+    this.selectedIntelDroneIdx = 0;
+    this.intelDroneMonitorOpen = true;
+    this.droneFeedTimer = 0;
+    this.audio.playIntelIntercept();
+    this.emitHud();
+  }
+
+  private updateIntelDrones(dt: number): void {
+    if (this.intelDrones.length === 0) return;
+    let removedAny = false;
+    for (let i = this.intelDrones.length - 1; i >= 0; i--) {
+      const d = this.intelDrones[i];
+      d.life -= dt;
+      if (d.life <= 0) {
+        this.scene.remove(d.mesh);
+        this.intelDrones.splice(i, 1);
+        removedAny = true;
+        continue;
+      }
+      const pose = computeIntelDroneOrbitPose({
+        index: i,
+        total: Math.max(1, this.intelDrones.length),
+        elapsedTime: this.elapsedTime,
+        targetX: d.targetPos.x,
+        targetZ: d.targetPos.z,
+      });
+      d.position.set(pose.x, pose.y, pose.z);
+      d.yaw = pose.yaw;
+      d.mesh.position.copy(d.position);
+      d.mesh.rotation.y = d.yaw;
+      for (const r of d.rotors) {
+        r.rotation.z += dt * 28;
+      }
+      for (const site of this.secretSites) {
+        if (!site.revealed && !site.destroyed) {
+          if (Math.hypot(d.position.x - site.position[0], d.position.z - site.position[2]) < 120) {
+            site.revealed = true;
+            const rig = this.batteries.secretSites.find((r) => r.id === site.id);
+            if (rig) rig.beaconMesh.visible = true;
+          }
+        }
+      }
+    }
+    if (this.intelDrones.length === 0 && removedAny) {
+      this.clearIntelDrones();
+      this.emitHud();
+    }
+  }
+
+  private renderDroneReconFeed(dt: number): void {
+    if (this.intelDrones.length === 0) {
+      if (this.droneMatUsingLive) {
+        this.batteries.droneFeedMat.map = this.batteries.droneStandbyTex;
+        this.batteries.droneFeedMat.emissiveMap = this.batteries.droneStandbyTex;
+        this.batteries.droneFeedMat.needsUpdate = true;
+        this.droneMatUsingLive = false;
+      }
+      return;
+    }
+
+    const insideIntelWing =
+      this.combatMode === 'ground' && isInsideOurEmbassy(this.playerPos.x, this.playerPos.z);
+    if (!this.intelDroneMonitorOpen && !insideIntelWing) return;
+
+    this.droneFeedTimer -= dt;
+    if (this.droneFeedTimer > 0) return;
+    this.droneFeedTimer = this.isSoftwareGl ? 0.14 : 0.065;
+
+    const idx = this.selectedIntelDroneIdx % this.intelDrones.length;
+    const drone = this.intelDrones[idx];
+    this.droneFeedCam.position.set(drone.position.x, drone.position.y - 1.2, drone.position.z);
+    this.droneFeedCam.lookAt(drone.targetPos.x, 1.5, drone.targetPos.z);
+
+    if (!this.droneMatUsingLive) {
+      this.batteries.droneFeedMat.map = this.droneFeedRT.texture;
+      this.batteries.droneFeedMat.emissiveMap = this.droneFeedRT.texture;
+      this.batteries.droneFeedMat.needsUpdate = true;
+      this.droneMatUsingLive = true;
+    }
+
+    const prevFpVis = this.fpRig.group.visible;
+    this.fpRig.group.visible = false;
+    const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.droneFeedRT);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.droneFeedCam);
+    this.renderer.setRenderTarget(prevTarget);
+    this.fpRig.group.visible = prevFpVis;
+
+    if (this.intelDroneMonitorOpen && this.droneMonitorCanvas) {
+      const ctx = this.droneMonitorCanvas.getContext('2d');
+      if (ctx) {
+        const w = 256;
+        const h = 144;
+        this.renderer.readRenderTargetPixels(this.droneFeedRT, 0, 0, w, h, this.dronePixelBuffer);
+        if (!this.droneFeedImageData || this.droneFeedImageData.width !== w || this.droneFeedImageData.height !== h) {
+          this.droneFeedImageData = ctx.createImageData(w, h);
+        }
+        const dst = this.droneFeedImageData.data;
+        const rowBytes = w * 4;
+        for (let y = 0; y < h; y++) {
+          const srcOff = (h - 1 - y) * rowBytes;
+          const dstOff = y * rowBytes;
+          dst.set(this.dronePixelBuffer.subarray(srcOff, srcOff + rowBytes), dstOff);
+        }
+        ctx.putImageData(this.droneFeedImageData, 0, 0);
+        // Clean minimal optical gimbal reticle overlay (zero prose)
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.82)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5 - 18, h * 0.5);
+        ctx.lineTo(w * 0.5 - 6, h * 0.5);
+        ctx.moveTo(w * 0.5 + 6, h * 0.5);
+        ctx.lineTo(w * 0.5 + 18, h * 0.5);
+        ctx.moveTo(w * 0.5, h * 0.5 - 14);
+        ctx.lineTo(w * 0.5, h * 0.5 - 5);
+        ctx.moveTo(w * 0.5, h * 0.5 + 5);
+        ctx.lineTo(w * 0.5, h * 0.5 + 14);
+        ctx.stroke();
+        ctx.strokeRect(10, 10, w - 20, h - 20);
+      }
+    }
   }
 
   private getCrosshairGroundPoint(maxRange = 360): THREE.Vector3 {
@@ -3770,6 +4206,7 @@ export class SkyDefenseEngine {
       insidePeaceMinistry ||
       insideCityDiplomatic ||
       this.foreignSeatedNation !== null ||
+      this.paradeSeated ||
       (this.weaponHolstered && this.holsterLerp >= 0.96);
 
     this.fpRig.group.visible = !hideFp;
@@ -3958,13 +4395,17 @@ export class SkyDefenseEngine {
     wantEnemy = false,
     wantHypersonic = false,
     isAiTracer = false,
+    wantBallistic = false,
   ): ActiveProjectile | null {
     let startIdx = 0;
     let endIdx = 46;
     if (wantMissile) {
-      if (wantEnemy) {
-        startIdx = 78;
+      if (wantBallistic) {
+        startIdx = 104;
         endIdx = PROJECTILE_POOL_SIZE;
+      } else if (wantEnemy) {
+        startIdx = 78;
+        endIdx = 104;
       } else if (wantHypersonic) {
         startIdx = 72;
         endIdx = 78;
@@ -3979,9 +4420,14 @@ export class SkyDefenseEngine {
     }
     for (let i = startIdx; i < endIdx; i++) {
       if (!this.projectiles[i].active) {
-        this.projectiles[i].isAirDefenseSam = false;
-        this.projectiles[i].samClimbTimer = 0;
-        return this.projectiles[i];
+        const slot = this.projectiles[i];
+        slot.isAirDefenseSam = false;
+        slot.samClimbTimer = 0;
+        slot.isBallistic = wantBallistic;
+        slot.ballisticTimer = 0;
+        slot.climbingClear = false;
+        slot.mesh.scale.setScalar(1);
+        return slot;
       }
     }
     return null;
@@ -5103,14 +5549,18 @@ export class SkyDefenseEngine {
 
       this.fx.update(dt, this.camera.position);
 
-      if (this.composer && !this.isSoftwareGl) {
+      if (this.screenState === 'playing') {
+        this.renderDroneReconFeed(dt);
+      }
+
+      if (this.composer && !this.isSoftwareGl && !this.isMobilePerf) {
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.camera);
       }
 
       this.hudEmitTimer += dt;
-      if (this.hudEmitTimer >= 0.08) {
+      if (this.hudEmitTimer >= (this.isMobilePerf ? 0.14 : 0.08)) {
         this.hudEmitTimer = 0;
         this.emitHud();
       }
@@ -5244,10 +5694,9 @@ export class SkyDefenseEngine {
     for (const ib of this.batteries.extensions.isisBlocks) {
       ib.flagMesh.rotation.y = Math.sin(t * 2.8 + ib.worldPos.x) * 0.3;
     }
-    if (this.tunnelAutoTimer > 0) {
-      this.tunnelAutoTimer = Math.max(0, this.tunnelAutoTimer - dt);
-    }
-    const tunnelCycleActive = this.warDeclared || this.tunnelAutoTimer > 0;
+    this.updateIntelDrones(dt);
+
+    const tunnelCycleActive = this.warDeclared || this.ballisticSalvoRemaining > 0;
     const tunnels = this.batteries.extensions.desertTunnels;
     for (let i = 0; i < tunnels.length; i++) {
       const silo = tunnels[i];
@@ -5275,6 +5724,11 @@ export class SkyDefenseEngine {
       );
       silo.launcherPivot.rotation.x = (1 - silo.elevateProgress) * (Math.PI / 2);
 
+      // Show reloaded missile inside subterranean carriage once retracting/reloading begins; hide while empty post-launch
+      if (silo.phase === 'retracted' || silo.phase === 'reloading' || silo.phase === 'doors_opening' || silo.phase === 'emerging' || silo.phase === 'elevating') {
+        silo.missileMesh.visible = true;
+      }
+
       // Continuous steam & exhaust haze as platform drives up subterranean tunnel shaft & elevates
       if (
         silo.phase === 'emerging' ||
@@ -5297,14 +5751,41 @@ export class SkyDefenseEngine {
         }
       }
 
-      if (next.shouldFireMissile) {
+      if (next.shouldFireMissile && (this.warDeclared || this.ballisticSalvoRemaining > 0)) {
         const tgt = this.resolveDesertTunnelTarget();
         if (this.fireBallisticMissileFromTunnel(silo, i, tgt)) {
           this.audio.playBallisticLaunch();
           this.trauma = Math.min(1, this.trauma + 0.25);
+          if (!this.warDeclared && this.ballisticSalvoRemaining > 0) {
+            this.ballisticSalvoRemaining = consumeBallisticQuota(this.ballisticSalvoRemaining).nextRemaining;
+            if (this.ballisticSalvoRemaining === 0) {
+              this.emitHud();
+            }
+          }
         }
       }
     }
+
+    // Ceremonial Air-Ground Joint Parade Flyby Jets
+    this.paradeTime += dt;
+    const showParadeJets =
+      !this.warDeclared &&
+      this.paradeActive &&
+      (this.paradeMode === 'joint_air_ground' || this.paradeCustomConfig.includeFlyby);
+    const flybyProgress = ((this.paradeTime * 46) % 240) - 120;
+    this.batteries.extensions.paradeFlybyJets.forEach((jet, ji) => {
+      jet.visible = showParadeJets;
+      if (showParadeJets) {
+        const colOff = ji === 0 ? 0 : ji === 1 ? -10 : 10;
+        const xOff = ji === 0 ? 0 : -12;
+        jet.position.set(
+          PARADE_PLAZA.centerX + flybyProgress + xOff,
+          21.0 + Math.sin(this.paradeTime * 1.8 + ji) * 0.6,
+          PARADE_PLAZA.avenueCenterZ + 26 + colOff,
+        );
+        jet.rotation.set(0, Math.PI * 0.5, 0);
+      }
+    });
     // Flash red/blue convoy strobes
     const strobeFlash = Math.sin(t * 9.0) > 0;
     for (const tv of this.convoyTahoes) {
@@ -5588,6 +6069,62 @@ export class SkyDefenseEngine {
       cd.openAngle = THREE.MathUtils.lerp(cd.openAngle, cdOpen ? 1.35 : 0, Math.min(1, dt * 6.5));
       cd.left.rotation.y = -cd.openAngle;
       cd.right.rotation.y = cd.openAngle;
+    }
+
+    // 1c. Animate Parade Plaza Perimeter Double Gates (auto-open on approach by player, vehicles, or moving troops)
+    const activePlayerX =
+      this.combatMode === 'tank'
+        ? this.playerTankPos.x
+        : this.combatMode === 'convoy'
+        ? this.convoyPos.x
+        : this.playerPos.x;
+    const activePlayerZ =
+      this.combatMode === 'tank'
+        ? this.playerTankPos.z
+        : this.combatMode === 'convoy'
+        ? this.convoyPos.z
+        : this.playerPos.z;
+    for (const gate of this.batteries.extensions.paradeGates) {
+      let shouldOpen =
+        this.combatMode !== 'air' &&
+        this.combatMode !== 'landing' &&
+        isPointNearParadeGate(activePlayerX, activePlayerZ, gate, 15);
+      if (!shouldOpen) {
+        for (const t of this.tanks) {
+          if (t.alive && t.faction === 'ally' && isPointNearParadeGate(t.position.x, t.position.z, gate, 15)) {
+            shouldOpen = true;
+            break;
+          }
+        }
+      }
+      if (!shouldOpen) {
+        for (const h of this.humvees) {
+          if (h.alive && isPointNearParadeGate(h.position.x, h.position.z, gate, 15)) {
+            shouldOpen = true;
+            break;
+          }
+        }
+      }
+      if (!shouldOpen) {
+        for (const s of this.groundUnits) {
+          if (
+            s.alive &&
+            !s.dying &&
+            s.faction === 'ally' &&
+            (!s.isReserve || s.reserveDeployed) &&
+            isPointNearParadeGate(s.position.x, s.position.z, gate, 13)
+          ) {
+            shouldOpen = true;
+            break;
+          }
+        }
+      }
+      if (gate.openProgress < 0.06 && shouldOpen) {
+        this.audio.playDoorSwing();
+      }
+      gate.openProgress = THREE.MathUtils.lerp(gate.openProgress, shouldOpen ? 1 : 0, Math.min(1, dt * 5.5));
+      gate.leftPivot.rotation.y = gate.openProgress * 1.48;
+      gate.rightPivot.rotation.y = -gate.openProgress * 1.48;
     }
 
     // 2. Interior Light Flicker after real bombardment shock
@@ -5963,6 +6500,16 @@ export class SkyDefenseEngine {
       this.playerFootY = 0;
       this.playerPos.set(this.playerPos.x, 1.72, 32.85);
     }
+    if (this.paradeSeated && mag > 0.28) {
+      this.paradeSeated = false;
+      this.playerFootY = PARADE_PLAZA.standHeight;
+      this.playerPos.set(
+        PARADE_PLAZA.standWalkPos[0],
+        PARADE_PLAZA.standHeight + 1.72,
+        PARADE_PLAZA.standWalkPos[2],
+      );
+      this.syncFirstPersonWeaponModel();
+    }
     if (this.foreignSeatedNation && mag > 0.28) {
       const sp = getNationSpec(this.foreignSeatedNation);
       this.foreignSeatedNation = null;
@@ -5970,7 +6517,7 @@ export class SkyDefenseEngine {
       this.playerPos.set(sp.palacePos[0], 1.96, sp.palacePos[2] - 12.4);
     }
 
-    if (!this.hqSeated && !this.foreignSeatedNation && mag > 0.05) {
+    if (!this.hqSeated && !this.foreignSeatedNation && !this.paradeSeated && mag > 0.05) {
       if (mag > 1) {
         moveFwd /= mag;
         moveStrafe /= mag;
@@ -6036,6 +6583,15 @@ export class SkyDefenseEngine {
       this.playerVelY = 0;
       this.isGrounded = true;
       this.playerPos.set(0, 1.54, 33.42);
+    } else if (this.paradeSeated) {
+      this.playerFootY = PARADE_PLAZA.standHeight;
+      this.playerVelY = 0;
+      this.isGrounded = true;
+      this.playerPos.set(
+        PARADE_PLAZA.seatPos[0],
+        PARADE_PLAZA.standHeight + 1.52,
+        PARADE_PLAZA.seatPos[2],
+      );
     } else if (this.foreignSeatedNation) {
       const sp = getNationSpec(this.foreignSeatedNation);
       this.playerFootY = 0.24;
@@ -6061,7 +6617,7 @@ export class SkyDefenseEngine {
     }
 
     const bobY =
-      !this.hqSeated && !this.foreignSeatedNation && mag > 0.05 && this.isGrounded
+      !this.hqSeated && !this.foreignSeatedNation && !this.paradeSeated && mag > 0.05 && this.isGrounded
         ? Math.sin(this.walkBobPhase) * 0.055
         : 0;
     const shake = this.trauma * this.trauma * 0.28;
@@ -6900,6 +7456,10 @@ export class SkyDefenseEngine {
     const isReserveActive = (s: GroundSoldierUnit) =>
       s.isReserve && (s.reserveDeployed || (!this.reservesMobilized && autoReserve));
 
+    let paradeSlotCounter = 0;
+    const paradeContingentActive = !this.warDeclared && this.paradeActive;
+    const paradeSlotLimit = 84;
+
     for (let i = this.groundUnits.length - 1; i >= 0; i--) {
       const s = this.groundUnits[i];
 
@@ -6922,10 +7482,56 @@ export class SkyDefenseEngine {
 
       if (!s.alive) continue;
 
+      const unitReserveActive = isReserveActive(s);
+
+      // Ceremonial Military Parade Column / Staging Ranks inside Parade Plaza (strictly non-deployed Reserve units)
+      const branchMatchesParade =
+        !paradeContingentActive ||
+        this.paradeCustomConfig.branchFilter === 'all' ||
+        s.branch === this.paradeCustomConfig.branchFilter;
+      if (
+        !this.warDeclared &&
+        s.faction === 'ally' &&
+        s.isReserve &&
+        !unitReserveActive &&
+        branchMatchesParade &&
+        paradeSlotCounter < paradeSlotLimit
+      ) {
+        const slotIdx = paradeSlotCounter++;
+        const pose = paradeContingentActive
+          ? computeParadeUnitPose({
+              slotIndex: slotIdx,
+              totalSlots: paradeSlotLimit,
+              mode: this.paradeMode,
+              paradeTime: this.paradeTime,
+              custom: this.paradeCustomConfig,
+            })
+          : computeParadeStagingPose({
+              slotIndex: slotIdx,
+              totalSlots: paradeSlotLimit,
+            });
+        s.position.set(pose.x, 0.04, pose.z);
+        s.yaw = pose.yaw;
+        s.crouchProgress = 0;
+        if (pose.speed > 0.2) {
+          s.walkPhase += dt * pose.speed * 1.4;
+        }
+        continue;
+      }
+
+      // Fast-path skip for stationary idle Mega-Base garrison soldiers (keeps 500+ units silky smooth on mobile!)
+      if (
+        s.faction === 'ally' &&
+        s.isReserve &&
+        !unitReserveActive &&
+        Math.hypot(s.homeSlot.x - s.position.x, s.homeSlot.z - s.position.z) <= 1.8
+      ) {
+        continue;
+      }
+
       const dest = _vecA.copy(s.position);
       let moveSpeed = 0;
       let targetCrouch = 0;
-      const unitReserveActive = isReserveActive(s);
 
       // Helper to find nearest living opposing ground soldier within maxScan
       const findNearestOpposingSoldier = (maxScan: number): GroundSoldierUnit | null => {
@@ -6948,11 +7554,14 @@ export class SkyDefenseEngine {
           dest.copy(s.homeSlot);
           moveSpeed = s.position.distanceTo(s.homeSlot) > 1.0 ? 4.2 : 0;
           s.yaw = Math.sin(this.elapsedTime * 0.7) * 0.55;
-        } else if (s.branch === 'presidential_guard') {
+        } else if (
+          s.branch === 'presidential_guard' ||
+          (!s.isReserve && !s.isBorderGuard && !s.isSleeper && this.squadOrder === 'follow' && !this.warDeclared)
+        ) {
           dest.copy(s.homeSlot);
           moveSpeed = s.position.distanceTo(s.homeSlot) > 1.2 ? 4.8 : 0;
           if (moveSpeed === 0) {
-            s.yaw = s.homeSlot.x < 0 ? -Math.PI * 0.15 : Math.PI * 0.15;
+            s.yaw = s.homeSlot.x < 0 ? -Math.PI * 0.12 : Math.PI * 0.12;
           }
         } else if (s.isBorderGuard) {
           dest.copy(s.homeSlot);
@@ -7152,16 +7761,28 @@ export class SkyDefenseEngine {
 
       const horizDist = Math.hypot(dest.x - s.position.x, dest.z - s.position.z);
       if (horizDist > 1.5 && moveSpeed > 0) {
-        const step = computeObstacleAwareStep({
-          x: s.position.x,
-          z: s.position.z,
-          destX: dest.x,
-          destZ: dest.z,
-          speed: moveSpeed,
-          dt,
-          radius: 0.85,
-          obstacles: this.effectiveWorldObstacles,
-        });
+        const farFromPlayer =
+          Math.abs(s.position.x - this.playerPos.x) > 120 ||
+          Math.abs(s.position.z - this.playerPos.z) > 120;
+        const step =
+          farFromPlayer && (s.id + this.frameTick) % 2 !== 0
+            ? {
+                x: s.position.x + ((dest.x - s.position.x) / horizDist) * moveSpeed * dt,
+                z: s.position.z + ((dest.z - s.position.z) / horizDist) * moveSpeed * dt,
+                moved: true,
+                dirX: (dest.x - s.position.x) / horizDist,
+                dirZ: (dest.z - s.position.z) / horizDist,
+              }
+            : computeObstacleAwareStep({
+                x: s.position.x,
+                z: s.position.z,
+                destX: dest.x,
+                destZ: dest.z,
+                speed: moveSpeed,
+                dt,
+                radius: 0.85,
+                obstacles: this.effectiveWorldObstacles,
+              });
         let nextX = THREE.MathUtils.clamp(step.x, WORLD_PLAYABLE_BOUNDS.minX + 6, WORLD_PLAYABLE_BOUNDS.maxX - 4);
         let nextZ = THREE.MathUtils.clamp(step.z, WORLD_PLAYABLE_BOUNDS.minZ + 6, WORLD_PLAYABLE_BOUNDS.maxZ - 6);
         if (s.faction === 'ally' && this.combatMode === 'ground') {
@@ -7370,6 +7991,14 @@ export class SkyDefenseEngine {
   private updateTanks(dt: number): void {
     const autoReserve = shouldMobilizeReserves(this.squadOrder, this.directReserveOrder);
     let allyIndex = 0;
+    let paradeTankIdx = 0;
+    const armorParadeActive =
+      !this.warDeclared &&
+      this.paradeActive &&
+      (this.paradeMode === 'armor_column' ||
+        this.paradeMode === 'joint_air_ground' ||
+        (this.paradeMode === 'infantry_march' && this.paradeCustomConfig.includeArmor));
+
     for (let i = this.tanks.length - 1; i >= 0; i--) {
       const t = this.tanks[i];
       if (!t.alive) {
@@ -7394,7 +8023,27 @@ export class SkyDefenseEngine {
       if (t.faction === 'ally') {
         const slotIdx = allyIndex++;
         if (t.isReserve && !tankReserveActive) {
-          moveSpeed = 0;
+          if (armorParadeActive) {
+            const pPose = computeParadeVehiclePose({
+              vehicleIndex: paradeTankIdx++,
+              mode: this.paradeMode,
+              paradeTime: this.paradeTime,
+              custom: this.paradeCustomConfig,
+            });
+            t.position.set(pPose.x, 0.04, pPose.z);
+            t.rig.group.position.copy(t.position);
+            t.rig.group.rotation.y = pPose.yaw;
+            t.rig.turret.rotation.y = THREE.MathUtils.lerp(t.rig.turret.rotation.y, pPose.turretYaw, dt * 5);
+            for (const w of t.rig.wheels) {
+              w.rotation.x -= 11.5 * dt * 1.4;
+            }
+          } else if (t.position.distanceTo(t.homeSlot) > 2.5) {
+            t.position.copy(t.homeSlot);
+            t.rig.group.position.copy(t.position);
+            t.rig.group.rotation.y = 0;
+            t.rig.turret.rotation.y = 0;
+          }
+          continue;
         } else if (t.isReserve && tankReserveActive) {
           const reserveAxis = this.resolveActiveReserveAxis();
           const col = (slotIdx % 3) - 1;
@@ -7571,6 +8220,13 @@ export class SkyDefenseEngine {
 
   private updateAlliedHumveesAndMlrs(dt: number): void {
     const autoReserve = shouldMobilizeReserves(this.squadOrder, this.directReserveOrder);
+    let paradeHumveeIdx = 4;
+    const armorParadeActive =
+      !this.warDeclared &&
+      this.paradeActive &&
+      (this.paradeMode === 'armor_column' ||
+        this.paradeMode === 'joint_air_ground' ||
+        (this.paradeMode === 'infantry_march' && this.paradeCustomConfig.includeArmor));
 
     // 1. Armored Humvees (.50 Cal Roof Turret — strictly command-only 'hold' | 'move' | 'strike')
     this.humvees.forEach((h, idx) => {
@@ -7578,7 +8234,27 @@ export class SkyDefenseEngine {
       h.smokeTimer = this.emitVehicleDamageSmoke(h.position, h.hp, h.maxHp, h.smokeTimer, dt);
       const humveeReserveActive =
         h.isReserve && (h.reserveDeployed || (!this.reservesMobilized && autoReserve));
-      if (h.isReserve && !humveeReserveActive) return;
+      if (h.isReserve && !humveeReserveActive) {
+        if (armorParadeActive) {
+          const pPose = computeParadeVehiclePose({
+            vehicleIndex: paradeHumveeIdx++,
+            mode: this.paradeMode,
+            paradeTime: this.paradeTime,
+            custom: this.paradeCustomConfig,
+          });
+          h.position.set(pPose.x, 0.04, pPose.z);
+          h.rig.group.position.copy(h.position);
+          h.rig.group.rotation.y = pPose.yaw;
+          for (const w of h.rig.wheels) {
+            w.rotation.x -= 11.5 * dt * 2.0;
+          }
+        } else if (h.position.distanceTo(h.homeSlot) > 2.5) {
+          h.position.copy(h.homeSlot);
+          h.rig.group.position.copy(h.position);
+          h.rig.group.rotation.y = 0;
+        }
+        return;
+      }
 
       const dest = _vecA.copy(h.position);
       let moveSpeed = 0;
@@ -8068,6 +8744,36 @@ export class SkyDefenseEngine {
           p.mesh.visible = false;
           continue;
         }
+      } else if (p.isBallistic && !p.fromEnemy) {
+        p.ballisticTimer += dt;
+        const bStep = computeBallisticMissileStep({
+          pos: p.position,
+          vel: p.velocity,
+          target: p.targetWorldPos ?? { x: -168, y: 4, z: -850 },
+          elapsedFlight: p.ballisticTimer,
+          cruiseSpeed: p.targetSpeed,
+          dt,
+        });
+        p.climbingClear = bStep.climbingClear;
+        p.position.set(bStep.pos.x, bStep.pos.y, bStep.pos.z);
+        p.velocity.set(bStep.vel.x, bStep.vel.y, bStep.vel.z);
+        p.mesh.position.copy(p.position);
+        p.mesh.lookAt(_vecA.copy(p.position).add(p.velocity));
+
+        p.smokeTimer -= dt;
+        if (p.smokeTimer <= 0) {
+          p.smokeTimer = 0.025;
+          this.fx.spawnSmokePuff(
+            p.position,
+            0xf1f5f9,
+            1.45,
+            4.8,
+            1.25,
+            0.72,
+            1.8,
+            0.85,
+          );
+        }
       } else {
         if (p.coldTimer > 0) {
           p.coldTimer -= dt;
@@ -8120,7 +8826,8 @@ export class SkyDefenseEngine {
       }
 
       // Swept segment-vs-wall collision so high-speed shells, bullets, and rockets cleanly breach 14.5m border walls
-      if (!p.fromEnemy && !p.isAirDefenseSam && p.damage > 0) {
+      // Skip friendly wall/structure collisions while ballistic missile is boosting skyward clear of our own silos
+      if (!p.fromEnemy && !p.isAirDefenseSam && !(p.isBallistic && p.climbingClear) && p.damage > 0) {
         let hitWallSegment = false;
         for (const w of this.nationWalls) {
           if (w.destroyed) continue;
@@ -8338,6 +9045,7 @@ export class SkyDefenseEngine {
       // 5. Buildings, Embassies, Palaces & Strategic Infrastructure
       if (
         p.damage > 0 &&
+        !(p.isBallistic && p.climbingClear) &&
         this.damageWorldStructureAtPoint(p.position, p.isMissile ? 4 : 1.5, p.damage)
       ) {
         p.active = false;
@@ -8534,6 +9242,15 @@ export class SkyDefenseEngine {
       nearHqDesk,
       nearConvoyVehicle,
       hqSeated: this.hqSeated,
+      paradeSeated: this.paradeSeated,
+      nearParadeSeat: this.combatMode === 'ground' && isNearParadeStand(this.playerPos.x, this.playerPos.z),
+      paradeMode: this.paradeMode,
+      paradeActive: !this.warDeclared && this.paradeActive,
+      paradeCustomConfig: { ...this.paradeCustomConfig },
+      ballisticLaunchCount: this.ballisticLaunchCount,
+      ballisticRemaining: this.ballisticSalvoRemaining,
+      intelDronesActiveCount: this.intelDrones.length,
+      intelDroneMonitorOpen: this.intelDroneMonitorOpen,
       insideForeignPalace,
       nearForeignChair,
       foreignSeatedNation: this.foreignSeatedNation,
@@ -8616,6 +9333,8 @@ export class SkyDefenseEngine {
       this.afterDrawTimerId = null;
     }
     this.unbindListeners();
+    this.clearIntelDrones();
+    this.droneFeedRT?.dispose();
     this.sketchfabRegistry?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();

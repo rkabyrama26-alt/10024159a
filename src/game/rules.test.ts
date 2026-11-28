@@ -13,12 +13,16 @@ import {
   ALLIED_MLRS_CONFIG,
   ALLIED_MLRS_STATIONS,
   ALLIED_TANK_STATIONS,
+  BALLISTIC_COUNT_PRESETS,
   BALANCED_SOLDIER_STATS,
   CARRIER_OPERATIONS,
+  CITY_AIR_DEFENSE_ENABLED,
   CITY_AREA_SQM,
   CITY_BUILDING_SPECS,
+  CITY_GUARD_LIMIT,
   CONVOY_ESCORT_STAGING,
   COVER_BARRIER_SPECS,
+  DEFAULT_PARADE_CUSTOM_CONFIG,
   DEFAULT_TANK_ORDER,
   DESERT_RESERVE_SAM_POSITIONS,
   DESERT_TUNNEL_MAX_RANGE,
@@ -33,6 +37,7 @@ import {
   IRAQ_BORDER_WALL_OBSTACLES,
   ISIS_BLOCK_SPECS,
   MAX_ALLIED_SOLDIERS,
+  MAX_BALLISTIC_SALVO,
   MAX_ENEMY_SOLDIERS,
   MIN_NATION_GAP_METERS,
   MIN_SHIELDED_HP,
@@ -40,6 +45,10 @@ import {
   NATION_WALL_SPECS,
   OUR_HQ_COMPLEX,
   OUR_MINISTRY_OF_DEFENSE,
+  PARADE_GATE_SPECS,
+  PARADE_PERIMETER,
+  PARADE_PLAZA,
+  PARADE_PROGRAMS,
   PLAYER_JET_CONFIGS,
   PLAYER_TANK_CONFIG,
   PRESIDENT_STAND_POS,
@@ -63,19 +72,26 @@ import {
   buildNationPerimeterWallSpecs,
   checkElectricFenceCollision,
   computeBalancedSoldierShot,
+  computeBallisticMissileStep,
   computeCarrierApproachStep,
+  computeIntelDroneOrbitPose,
   computeNationGarrisonSpec,
   computeNukeSplashDamage,
   computeObstacleAwareStep,
   computeOrganizedSquadSlot,
+  computeParadeStagingPose,
+  computeParadeUnitPose,
+  computeParadeVehiclePose,
   computeRadarDetection,
   computeReinforcementCount,
   computeSamFlightStep,
   computeWarWaveConfig,
+  consumeBallisticQuota,
   createInitialEmbassies,
   createInitialInfrastructure,
   createInitialSecretSites,
   createInitialUpgrades,
+  cycleParadeProgram,
   findNearestCoverBarrier,
   getEnvironmentTacticalModifiers,
   getForeignPalaceApproachPoint,
@@ -88,7 +104,10 @@ import {
   getWalkableElevationAt,
   getWeaponStats,
   isAirDefenseSamWeapon,
+  isCityZone,
   isCommanderPositionValid,
+  isPointNearParadeGate,
+  normalizeBallisticCount,
   isInsideAnyMinistryOfDefense,
   isInsideCityEmbassy,
   isInsideCityEmbassyHall,
@@ -98,6 +117,7 @@ import {
   isNearForeignPalaceChair,
   isNearHqDesk,
   isNearIntelConsole,
+  isNearParadeStand,
   isWithinDesertTunnelRange,
   normalizeReserveSelection,
   purchaseUpgrade,
@@ -408,8 +428,12 @@ test('war wave config escalates hostile pressure to 60 enemy soldiers and allied
 });
 
 test('HQ private office, doorway-gapped walls, secret sites, reserve discipline, and frontline/SAM placements are valid', () => {
-  // 1. Frontline soldiers must not collide with any building, house, mosque, or wall
+  // 1. Organized City Guard count strictly capped at 5 and collision-free
+  assert.equal(CITY_GUARD_LIMIT, 5);
+  assert.equal(FRONTLINE_SOLDIER_SLOTS.length, 5);
+  assert.equal(CITY_AIR_DEFENSE_ENABLED, false);
   for (const slot of FRONTLINE_SOLDIER_SLOTS) {
+    assert.equal(isCityZone(slot.pos[0], slot.pos[2]), true, 'City guard must stay in city zone');
     const col = resolveCircleObstacleCollision(slot.pos[0], slot.pos[2], 0.85, WORLD_OBSTACLES);
     assert.equal(col.collided, false, `Soldier at (${slot.pos[0]}, ${slot.pos[2]}) overlaps an obstacle`);
   }
@@ -531,10 +555,11 @@ test('13 luxury/historic nations, convoy escort (3 Humvees + 5 Tahoes), desert t
     }
   }
 
-  // Frontline tanks & humvees must stay clear of buildings, watchtowers, and SAM obstacles
-  for (const t of ALLIED_TANK_STATIONS.slice(0, 2)) {
+  // All allied tanks are stationed outside the city (inside Mega-Base) and clear of obstacles
+  for (const t of ALLIED_TANK_STATIONS) {
+    assert.equal(isCityZone(t[0], t[2]), false, `Tank (${t[0]}, ${t[2]}) must not be stationed in the city`);
     const col = resolveCircleObstacleCollision(t[0], t[2], 3.3, WORLD_OBSTACLES);
-    assert.equal(col.collided, false, `Frontline tank (${t[0]}, ${t[2]}) overlaps an obstacle`);
+    assert.equal(col.collided, false, `Allied tank (${t[0]}, ${t[2]}) overlaps an obstacle`);
   }
   for (const h of ALLIED_HUMVEE_STATIONS.slice(0, 2)) {
     const col = resolveCircleObstacleCollision(h[0], h[2], HUMVEE_CONFIG.collisionRadius, WORLD_OBSTACLES);
@@ -913,3 +938,145 @@ test('300,000 m2 Mega-Base, 500 soldiers, high Iraq border walls, reserve picker
   }
   assert.ok(state.firedCount >= 2, `Expected continuous tunnel cycle to fire >= 2 missiles in 36s, fired ${state.firedCount}`);
 });
+
+test('military parade plaza with seating, 4 switchable parades, and active ballistic missile boost-arc-target flight', () => {
+  // 1. Parade Plaza sits safely inside the 300,000 m² Mega-Base
+  assert.ok(PARADE_PLAZA.seatPos[0] > FORTIFIED_TRAINING_BASE.minX && PARADE_PLAZA.seatPos[0] < FORTIFIED_TRAINING_BASE.maxX);
+  assert.ok(PARADE_PLAZA.seatPos[2] > FORTIFIED_TRAINING_BASE.minZ && PARADE_PLAZA.seatPos[2] < FORTIFIED_TRAINING_BASE.maxZ);
+  assert.equal(isNearParadeStand(PARADE_PLAZA.seatPos[0], PARADE_PLAZA.seatPos[2]), true);
+  assert.equal(isNearParadeStand(0, 0), false);
+
+  // 2. Switching across all 4 parades wraps cleanly forward and backward
+  assert.equal(PARADE_PROGRAMS.length, 4);
+  let mode = PARADE_PROGRAMS[0].id;
+  const visited = new Set<string>([mode]);
+  for (let i = 0; i < 4; i++) {
+    mode = cycleParadeProgram(mode, 1);
+    visited.add(mode);
+  }
+  assert.equal(visited.size, 4);
+  assert.equal(mode, PARADE_PROGRAMS[0].id);
+  assert.equal(cycleParadeProgram(PARADE_PROGRAMS[0].id, -1), PARADE_PROGRAMS[3].id);
+
+  // 3. Parade unit & vehicle choreography moves along parade avenue cleanly
+  const p0 = computeParadeUnitPose({ slotIndex: 0, totalSlots: 100, mode: 'infantry_march', paradeTime: 0 });
+  const p1 = computeParadeUnitPose({ slotIndex: 0, totalSlots: 100, mode: 'infantry_march', paradeTime: 3 });
+  assert.notEqual(p0.x, p1.x);
+  const armorActive = computeParadeVehiclePose({ vehicleIndex: 2, mode: 'armor_column', paradeTime: 4 });
+  const armorIdle = computeParadeVehiclePose({ vehicleIndex: 2, mode: 'honor_guard', paradeTime: 4 });
+  assert.equal(armorActive.active, true);
+  assert.equal(armorIdle.active, false);
+
+  // 4. Ballistic missile actually launches upward, arcs high, and dives directly onto distant target
+  let missile = {
+    pos: { x: -355, y: 15, z: 710 },
+    vel: { x: 0, y: 112, z: 0 },
+  };
+  const target = { x: -450, y: 2, z: -1580 };
+  let reachedHighArc = false;
+  let reachedTarget = false;
+  for (let step = 0; step < 300; step++) {
+    const next = computeBallisticMissileStep({
+      pos: missile.pos,
+      vel: missile.vel,
+      target,
+      elapsedFlight: step * 0.05,
+      cruiseSpeed: 265,
+      dt: 0.05,
+    });
+    missile = { pos: next.pos, vel: next.vel };
+    if (step < 10) {
+      assert.equal(next.climbingClear, true, 'Missile must climb cleanly upward out of silo without self-detonating');
+    }
+    if (missile.pos.y >= 140) reachedHighArc = true;
+    if (Math.hypot(missile.pos.x - target.x, missile.pos.z - target.z) < 40 && missile.pos.y <= 15) {
+      reachedTarget = true;
+      break;
+    }
+  }
+  assert.equal(reachedHighArc, true, 'Ballistic missile must climb into high trajectory arc');
+  assert.equal(reachedTarget, true, 'Ballistic missile must reach and dive onto target');
+});
+
+test('parade plaza perimeter gates, custom parade staging/pace, diverse city house styles, selectable ballistic count, and intel recon drone orbits', () => {
+  // 1. Parade Plaza Perimeter has 4 openable gates in walls & auto-open radius detection
+  assert.equal(PARADE_GATE_SPECS.length, 4);
+  for (const gate of PARADE_GATE_SPECS) {
+    assert.equal(
+      resolveCircleObstacleCollision(gate.cx, gate.cz, 0.85, WORLD_OBSTACLES).collided,
+      false,
+      `Parade gate ${gate.id} center must be passable`,
+    );
+    assert.equal(isPointNearParadeGate(gate.cx + 5, gate.cz, gate, 15), true);
+    assert.equal(isPointNearParadeGate(gate.cx + 45, gate.cz, gate, 15), false);
+  }
+  assert.equal(
+    resolveCircleObstacleCollision(PARADE_PERIMETER.minX, PARADE_PERIMETER.minZ + 12, 0.85, WORLD_OBSTACLES).collided,
+    true,
+    'Parade perimeter corner wall must block clipping',
+  );
+
+  // 2. Parade Staging is motionless; Custom Parade Config controls pace, rows, and armor
+  const s0 = computeParadeStagingPose({ slotIndex: 5, totalSlots: 84 });
+  assert.equal(s0.speed, 0);
+  assert.equal(s0.yaw, 0);
+
+  const slowPose = computeParadeUnitPose({
+    slotIndex: 0,
+    totalSlots: 84,
+    mode: 'infantry_march',
+    paradeTime: 2,
+    custom: { ...DEFAULT_PARADE_CUSTOM_CONFIG, pace: 'slow' },
+  });
+  const briskPose = computeParadeUnitPose({
+    slotIndex: 0,
+    totalSlots: 84,
+    mode: 'infantry_march',
+    paradeTime: 2,
+    custom: { ...DEFAULT_PARADE_CUSTOM_CONFIG, pace: 'brisk' },
+  });
+  assert.ok(briskPose.speed > slowPose.speed);
+  assert.equal(
+    computeParadeVehiclePose({
+      vehicleIndex: 0,
+      mode: 'infantry_march',
+      paradeTime: 3,
+      custom: { includeArmor: true },
+    }).active,
+    true,
+  );
+  assert.equal(
+    computeParadeVehiclePose({
+      vehicleIndex: 0,
+      mode: 'infantry_march',
+      paradeTime: 3,
+      custom: { includeArmor: false },
+    }).active,
+    false,
+  );
+
+  // 3. Residential houses feature all 4 architectural styles & orientations
+  const styles = new Set(RESIDENTIAL_HOUSE_SPECS.map((h) => h.style));
+  const yaws = new Set(RESIDENTIAL_HOUSE_SPECS.map((h) => h.yawQuarter));
+  assert.equal(styles.size, 4);
+  assert.equal(yaws.size, 4);
+
+  // 4. Selectable ballistic missile salvo count clamps cleanly & depletes strictly to 0
+  assert.ok(BALLISTIC_COUNT_PRESETS.includes(1));
+  assert.equal(normalizeBallisticCount(0), 1);
+  assert.equal(normalizeBallisticCount(99), MAX_BALLISTIC_SALVO);
+  const q1 = consumeBallisticQuota(2);
+  assert.equal(q1.nextRemaining, 1);
+  assert.equal(q1.keepCycleActive, true);
+  const q2 = consumeBallisticQuota(q1.nextRemaining);
+  assert.equal(q2.nextRemaining, 0);
+  assert.equal(q2.keepCycleActive, false);
+
+  // 5. Intelligence Reconnaissance Drones orbit smoothly above target site
+  const d0 = computeIntelDroneOrbitPose({ index: 0, total: 3, elapsedTime: 0, targetX: -310, targetZ: -280 });
+  const d1 = computeIntelDroneOrbitPose({ index: 0, total: 3, elapsedTime: 2.5, targetX: -310, targetZ: -280 });
+  assert.ok(d0.y >= 45);
+  assert.notEqual(d0.x, d1.x);
+});
+
+
